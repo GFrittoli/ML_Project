@@ -9,3 +9,5 @@ outputs/
 *.SAFE/
 .venv/
 *.egg-info/
+logs/
+*.swp

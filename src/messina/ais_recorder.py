@@ -244,12 +244,18 @@ def record(config_path: str | Path = "configs/ais.toml") -> int:
         Process exit code (0 on Ctrl+C, 2 if the key is missing, 3 if the
         server rejects the key).
     """
+    project_root = Path(__file__).resolve().parents[2]
+    log_dir = project_root / "logs"
+    log_dir.mkdir(exist_ok=True)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
         datefmt="%Y-%m-%dT%H:%M:%S",
+        handlers=[
+            logging.StreamHandler(),
+            logging.FileHandler(log_dir / "ais_recorder.log", encoding="utf-8"),
+        ],
     )
-    project_root = Path(__file__).resolve().parents[2]
     load_dotenv(project_root / ".env")
     api_key = os.environ.get("AISSTREAM_API_KEY", "").strip()
     if not api_key:

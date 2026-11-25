@@ -14,6 +14,7 @@ message_types = [
   "StandardClassBPositionReport",
   "ExtendedClassBPositionReport",
   "ShipStaticData",
+  "StaticDataReport",  # class B (small boats) name, type and size
 ]
 
 [output]
