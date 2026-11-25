@@ -1,0 +1,20 @@
+# AIS recorder configuration (aisstream.io)
+
+[aoi]
+# Strait of Messina bounding box (WGS84 degrees)
+lat_min = 37.80
+lat_max = 38.40
+lon_min = 15.30
+lon_max = 15.80
+
+[stream]
+url = "wss://stream.aisstream.io/v0/stream"
+message_types = [
+  "PositionReport",
+  "StandardClassBPositionReport",
+  "ExtendedClassBPositionReport",
+  "ShipStaticData",
+]
+
+[output]
+dir = "data/raw/ais"
