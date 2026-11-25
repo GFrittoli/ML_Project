@@ -1,0 +1,17 @@
+# Danish Maritime Authority historical AIS (free, one zip per day)
+# Source page: https://www.dma.dk/safety-at-sea/navigational-information/ais-data
+
+[source]
+base_url = "http://aisdata.ais.dk.s3.eu-central-1.amazonaws.com"
+
+[aoi]
+# Oresund strait and approaches (WGS84 degrees). Wide enough to cover a
+# Sentinel-1 IW scene footprint over the strait.
+lat_min = 55.30
+lat_max = 56.30
+lon_min = 12.20
+lon_max = 13.10
+
+[output]
+raw_dir = "data/raw/dma_ais"            # downloaded daily zips (~570 MB each)
+processed_dir = "data/processed/dma_ais"  # filtered daily Parquet files
