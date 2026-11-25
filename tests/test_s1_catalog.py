@@ -40,3 +40,26 @@ def test_parse_products_coverage_and_pass():
     assert df["pass"].tolist() == ["descending", "ascending"]
     assert df["size_gb"].iloc[0] == pytest.approx(1.79)
     assert df["satellite"].iloc[0] == "S1C"
+
+
+def test_fetch_all_paginates(monkeypatch):
+    import io
+    import json
+
+    from messina import s1_catalog
+
+    pages = [
+        {"value": [{"n": 1}, {"n": 2}], "@odata.nextLink": "http://x/page2"},
+        {"value": [{"n": 3}, {"n": 4}]},          # full page, no nextLink -> try $skip
+        {"value": [{"n": 5}]},                    # short page -> stop
+    ]
+    urls = []
+
+    def fake_urlopen(url, timeout):
+        urls.append(url)
+        return io.BytesIO(json.dumps(pages[len(urls) - 1]).encode())
+
+    monkeypatch.setattr(s1_catalog.urllib.request, "urlopen", fake_urlopen)
+    out = s1_catalog.fetch_all("http://x/q?%24top=2", page_size=2)
+    assert [p["n"] for p in out] == [1, 2, 3, 4, 5]
+    assert urls[1] == "http://x/page2" and "%24skip=4" in urls[2]

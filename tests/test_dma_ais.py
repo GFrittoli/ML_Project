@@ -62,3 +62,12 @@ def test_filter_day_keeps_only_ships_in_aoi(tmp_path):
     assert ship["length"] == pytest.approx(150)
     assert ship["sog"] == pytest.approx(12.5)
     assert ship["timestamp"] == pd.Timestamp("2026-11-22 10:15:00", tz="UTC")
+
+
+def test_filter_day_drops_bad_mmsi_instead_of_crashing(tmp_path):
+    bad_row = ROWS[0].replace("219000001", "NOT_A_NUMBER")
+    zpath = tmp_path / "aisdk-2026-11-22.zip"
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("aisdk-2026-11-22.csv", "\n".join([HEADER, bad_row, *ROWS]) + "\n")
+    df = pd.read_parquet(filter_day(zpath, load_config(CONFIG)["aoi"], tmp_path / "out"))
+    assert sorted(df["mmsi"]) == [219000001, 219000002]

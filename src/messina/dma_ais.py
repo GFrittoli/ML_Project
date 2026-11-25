@@ -142,7 +142,13 @@ def _clean_chunk(chunk: pd.DataFrame, aoi: dict[str, float]) -> pd.DataFrame:
     )
     for col in ("sog", "cog", "heading", "width", "length", "draught"):
         out[col] = pd.to_numeric(out[col], errors="coerce")
-    out["mmsi"] = out["mmsi"].astype("int64")
+    # One malformed MMSI must not kill a whole day: coerce, drop and report.
+    mmsi = pd.to_numeric(out["mmsi"], errors="coerce")
+    bad = int(mmsi.isna().sum())
+    if bad:
+        log.warning("  dropped %d rows with an invalid MMSI", bad)
+    out = out.loc[mmsi.notna()].copy()
+    out["mmsi"] = mmsi.loc[mmsi.notna()].astype("int64")
     return out
 
 

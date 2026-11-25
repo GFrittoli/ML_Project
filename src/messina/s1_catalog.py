@@ -90,6 +90,35 @@ def search(
     aoi: dict[str, float], start: date, end: date, product_type: str = "IW_GRDH_1S"
 ) -> pd.DataFrame:
     """Search the catalogue and return the scenes table (see parse_products)."""
-    with urllib.request.urlopen(build_query(aoi, start, end, product_type), timeout=120) as r:
-        data = json.load(r)
-    return parse_products(data.get("value", []), aoi)
+    products = fetch_all(build_query(aoi, start, end, product_type))
+    return parse_products(products, aoi)
+
+
+def fetch_all(url: str, page_size: int = 1000) -> list[dict[str, Any]]:
+    """Fetch every result page of an OData query, not just the first.
+
+    The catalogue returns at most ``$top`` records per request. We keep asking
+    for the next page (following ``@odata.nextLink`` when the server gives
+    one, otherwise increasing ``$skip``) until a page comes back short.
+    """
+    products: list[dict[str, Any]] = []
+    while url:
+        with urllib.request.urlopen(url, timeout=120) as r:
+            data = json.load(r)
+        page = data.get("value", [])
+        products.extend(page)
+        if data.get("@odata.nextLink"):
+            url = data["@odata.nextLink"]
+        elif len(page) == page_size:
+            # $skip is an absolute offset: skip everything fetched so far.
+            url = _with_skip(url, len(products))
+        else:
+            url = ""
+    return products
+
+
+def _with_skip(url: str, skip: int) -> str:
+    parts = urllib.parse.urlsplit(url)
+    query = dict(urllib.parse.parse_qsl(parts.query))
+    query["$skip"] = str(skip)
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
