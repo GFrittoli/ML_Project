@@ -753,6 +753,37 @@ moving objects without AIS.
 
 ---
 
+## 11. `scripts/keep_awake.sh`: don't let the laptop sleep during long jobs
+
+```bash
+set -euo pipefail
+```
+Bash "strict mode": stop on any error (`-e`), on unset variables (`-u`), and on
+a failure anywhere in a pipe (`pipefail`).
+
+```bash
+WHAT="sleep:idle:handle-lid-switch"
+exec systemd-inhibit --what="$WHAT" --who="$WHO" --why="running: $*" --mode=block "$@"
+```
+`systemd-inhibit` asks Linux's power manager to block three things: going to
+sleep, auto-suspend when idle, and suspending when the lid is closed, **for as
+long as the wrapped command runs**. `"$@"` is the command you passed, with its
+arguments intact. `exec` replaces the shell with that process (no extra shell
+hanging around). Nothing is changed permanently: when the command ends, the
+inhibitor disappears.
+
+```bash
+PATTERN='scripts/(fetch_dma_ais|download_s1|process_scenes|detect_ships|overlay_ais|train)'
+... bash -c "while pgrep -f '$PATTERN' >/dev/null; do sleep 60; done"
+```
+With no command given, the wrapped command is a small loop: every minute,
+`pgrep -f` checks whether any project script is still running. When none is
+left, the loop and the inhibitor end.
+
+Check that it's active with `systemd-inhibit --list` (you'll see `ML_Project`).
+
+---
+
 ## 9. `src/messina/ais_recorder.py` (parked, Messina live feed)
 
 The short version is in `code-walkthrough.md` §2. The key lines:
