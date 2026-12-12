@@ -761,16 +761,27 @@ set -euo pipefail
 Bash "strict mode": stop on any error (`-e`), on unset variables (`-u`), and on
 a failure anywhere in a pipe (`pipefail`).
 
+**Layer 1: GNOME (screen and desktop idle).**
 ```bash
-WHAT="sleep:idle:handle-lid-switch"
-exec systemd-inhibit --what="$WHAT" --who="$WHO" --why="running: $*" --mode=block "$@"
+gnome-session-inhibit --inhibit idle --inhibit suspend --app-id ML_Project \
+  --reason "project jobs running" --inhibit-only &
+GNOME_PID=$!
+trap 'kill "$GNOME_PID" 2>/dev/null || true' EXIT
 ```
-`systemd-inhibit` asks Linux's power manager to block three things: going to
-sleep, auto-suspend when idle, and suspending when the lid is closed, **for as
-long as the wrapped command runs**. `"$@"` is the command you passed, with its
-arguments intact. `exec` replaces the shell with that process (no extra shell
-hanging around). Nothing is changed permanently: when the command ends, the
-inhibitor disappears.
+The desktop normally blanks and locks the screen after 5 minutes of no
+keyboard or mouse use. That *looks* like sleep, even though the computer keeps
+working (on 12 Dec the system logs showed **0 real suspends** while downloads
+continued). This asks GNOME not to treat the session as idle. `--inhibit-only`
+means "just hold the block". `&` runs it in the background, `$!` is its process
+id, and `trap ... EXIT` kills it automatically when the script ends, however it
+ends.
+
+**Layer 2: the system (real sleep, including closing the lid).**
+```bash
+systemd-inhibit --what="sleep:idle:handle-lid-switch" --who=ML_Project --mode=block "$@"
+```
+Asks Linux's power manager to block sleep, idle suspend, and suspend-on-lid-close
+**for as long as the wrapped command runs**. `"$@"` is the command you passed.
 
 ```bash
 PATTERN='scripts/(fetch_dma_ais|download_s1|process_scenes|detect_ships|overlay_ais|train)'
@@ -778,9 +789,15 @@ PATTERN='scripts/(fetch_dma_ais|download_s1|process_scenes|detect_ships|overlay_
 ```
 With no command given, the wrapped command is a small loop: every minute,
 `pgrep -f` checks whether any project script is still running. When none is
-left, the loop and the inhibitor end.
+left, the loop ends and both blocks are released.
 
-Check that it's active with `systemd-inhibit --list` (you'll see `ML_Project`).
+Check it's active: `systemd-inhibit --list` and `gnome-session-inhibit -l`
+(both show `ML_Project`).
+
+**Bug found while writing this:** at first both tools were chained in one command,
+but `gnome-session-inhibit` tried to read the *other* tool's options
+(`--what=...`) as its own and refused to start. That's why it now runs separately
+in the background.
 
 ---
 
