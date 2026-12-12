@@ -35,6 +35,10 @@ def main() -> int:
 
     day, end = args.start, args.end or args.start
     while day <= end:
+        if (processed_dir / f"aisdk-{day:%Y-%m-%d}.parquet").exists():
+            logging.info("Already filtered: %s", day)
+            day += timedelta(days=1)
+            continue
         zip_path = download_day(cfg["source"]["base_url"], day, raw_dir)
         filter_day(zip_path, cfg["aoi"], processed_dir)
         if args.delete_zip:

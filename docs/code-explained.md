@@ -90,54 +90,72 @@ return [f"{base}/{name}", f"{base}/{day:%Y}/{name}"]
 `rstrip("/")` removes a trailing slash so we never produce `//`. It returns two
 URLs: recent files sit at the top level, older ones in a year folder.
 
-### `download_day(base_url, day, raw_dir)`
+### `download_day(base_url, day, raw_dir, attempts)` and `_find_url`
 
 ```python
-raw_dir.mkdir(parents=True, exist_ok=True)
-dest = raw_dir / zip_name(day)
 if dest.exists():
     return dest
 part = dest.with_suffix(".zip.part")
+url, total = _find_url(base_url, day)
 ```
-Creates the folder if needed. If the file already exists, it stops here
-(*idempotent*: running it twice does no extra work). Otherwise the download
-goes to a `.part` file.
+If the finished zip already exists, it stops here (*idempotent*: running it twice
+does no extra work). Otherwise `_find_url` sends a **HEAD** request (asks
+"does this file exist and how big is it?" without downloading it) to each
+candidate URL, and returns the first that exists plus its size `total`.
 
 ```python
-for url in candidate_urls(base_url, day):
-    try:
-        with urllib.request.urlopen(url, timeout=60) as resp:
-            total = int(resp.headers.get("Content-Length", 0))
+for attempt in range(1, attempts + 1):
+    done = part.stat().st_size if part.exists() else 0
+    if done >= total:
+        break
+    req = urllib.request.Request(url, headers={"Range": f"bytes={done}-"})
 ```
-Tries each URL. `urlopen` starts the HTTP request. `Content-Length` is the
-size the server announces, which we use for the progress percentage.
+Up to 8 attempts. `done` = how many bytes we already have on disk.
+The **`Range: bytes=N-`** header asks the server for the file *starting at byte N*,
+so after a dropped connection we **resume** instead of starting over.
+
+**Why this exists (real bug, 12 Dec):** the Danish server closed the connection
+after 88 of 568 MB *without any error*. The old code thought it was finished and
+renamed the partial file to `.zip`, and the filter then crashed with
+`BadZipFile`. Lesson: **never trust that a download is complete; check its size.**
 
 ```python
-            with open(part, "wb") as fh:
-                while block := resp.read(DOWNLOAD_BLOCK):
-                    fh.write(block)
-                    done += len(block)
-                    if total and done / total >= next_report:
-                        log.info("  %3.0f%%", 100 * done / total)
-                        next_report += 0.1
+with urllib.request.urlopen(req, timeout=60) as resp:
+    if done and getattr(resp, "status", 206) != 206:
+        done = 0
+        part.unlink()
 ```
-`:=` (the "walrus" operator) reads 1 MiB *and* checks it isn't empty in one
-step. When the server has nothing left, `read` returns `b""`, which counts as
-false, and the loop ends. Each block is appended to the file. Progress is
-logged every 10%.
+A server that honours `Range` answers with status **206 Partial Content**.
+If it answers 200 instead, it's sending the whole file again, so we delete the
+partial file and start over (appending would corrupt it).
 
 ```python
-        part.rename(dest)
-        return dest
-    except urllib.error.HTTPError as exc:
-        if exc.code in (403, 404):
-            continue
-        raise
-raise FileNotFoundError(...)
+    with open(part, "ab") as fh:
+        while block := resp.read(DOWNLOAD_BLOCK):
+            fh.write(block)
+            done += len(block)
 ```
-Only a finished download gets renamed to `.zip`. A 404 ("not found") or 403
-moves on to the next URL. Any other error is re-raised (`raise`), so we never
-hide unexpected problems.
+`"ab"` = **a**ppend in **b**inary mode: new bytes go after the existing ones.
+`:=` (the "walrus" operator) reads 1 MiB *and* checks that it isn't empty in one step.
+
+```python
+except (OSError, urllib.error.URLError) as exc:
+    log.warning("  connection problem: %s", exc)
+...
+if done != total:
+    raise IOError(...)
+part.rename(dest)
+```
+A network error just triggers the next attempt. At the end, the file is only
+renamed to `.zip` if its size is **exactly** what the server announced.
+
+### `scripts/fetch_dma_ais.py`: skipping finished days
+```python
+if (processed_dir / f"aisdk-{day:%Y-%m-%d}.parquet").exists():
+    continue
+```
+If that day's Parquet already exists, it skips the day, even when the zip was deleted
+with `--delete-zip`, so re-running a batch never downloads the same day twice.
 
 ### `_clean_chunk(chunk, aoi)`
 

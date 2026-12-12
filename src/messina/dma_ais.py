@@ -86,17 +86,21 @@ def candidate_urls(base_url: str, day: date) -> list[str]:
     return [f"{base}/{name}", f"{base}/{day:%Y}/{name}"]
 
 
-def download_day(base_url: str, day: date, raw_dir: str | Path) -> Path:
+def download_day(base_url: str, day: date, raw_dir: str | Path, attempts: int = 8) -> Path:
     """Download one day's zip unless it is already present.
 
-    Writes to a ``.part`` file first and renames it at the end, so an
-    interrupted download never looks like a finished one.
+    Writes to a ``.part`` file first and renames it only when its size matches
+    what the server announced, so a cut-off download never looks finished.
+    If the server drops the connection early (the DMA server sometimes does),
+    the download **resumes** from where it stopped using an HTTP ``Range``
+    request, up to ``attempts`` times.
 
     Returns:
         Path to the downloaded zip.
 
     Raises:
         FileNotFoundError: If no candidate URL has the file.
+        IOError: If the file is still incomplete after all attempts.
     """
     raw_dir = Path(raw_dir)
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -105,22 +109,47 @@ def download_day(base_url: str, day: date, raw_dir: str | Path) -> Path:
         log.info("Already downloaded: %s", dest)
         return dest
     part = dest.with_suffix(".zip.part")
-    for url in candidate_urls(base_url, day):
+    url, total = _find_url(base_url, day)
+    log.info("Downloading %s (%.0f MB)", url, total / 1e6)
+    for attempt in range(1, attempts + 1):
+        done = part.stat().st_size if part.exists() else 0
+        if done >= total:
+            break
+        if done:
+            log.info("  resuming at %.0f MB (attempt %d)", done / 1e6, attempt)
+        req = urllib.request.Request(url, headers={"Range": f"bytes={done}-"})
         try:
-            with urllib.request.urlopen(url, timeout=60) as resp:
-                total = int(resp.headers.get("Content-Length", 0))
-                log.info("Downloading %s (%.0f MB)", url, total / 1e6)
-                done = 0
-                next_report = 0.0
-                with open(part, "wb") as fh:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                if done and getattr(resp, "status", 206) != 206:
+                    # Server ignored the Range header and is resending the
+                    # whole file: start the .part file over.
+                    log.warning("  server cannot resume; restarting from 0")
+                    done = 0
+                    part.unlink()
+                next_report = (done / total // 0.1 + 1) * 0.1
+                with open(part, "ab") as fh:
                     while block := resp.read(DOWNLOAD_BLOCK):
                         fh.write(block)
                         done += len(block)
-                        if total and done / total >= next_report:
+                        if done / total >= next_report:
                             log.info("  %3.0f%%", 100 * done / total)
                             next_report += 0.1
-            part.rename(dest)
-            return dest
+        except (OSError, urllib.error.URLError) as exc:
+            log.warning("  connection problem: %s", exc)
+    done = part.stat().st_size if part.exists() else 0
+    if done != total:
+        raise IOError(f"incomplete download of {url}: {done} of {total} bytes (kept {part})")
+    part.rename(dest)
+    return dest
+
+
+def _find_url(base_url: str, day: date) -> tuple[str, int]:
+    """Return the first candidate URL that exists and its size in bytes."""
+    for url in candidate_urls(base_url, day):
+        req = urllib.request.Request(url, method="HEAD")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return url, int(resp.headers["Content-Length"])
         except urllib.error.HTTPError as exc:
             if exc.code in (403, 404):
                 continue

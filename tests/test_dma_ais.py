@@ -71,3 +71,33 @@ def test_filter_day_drops_bad_mmsi_instead_of_crashing(tmp_path):
         zf.writestr("aisdk-2026-11-22.csv", "\n".join([HEADER, bad_row, *ROWS]) + "\n")
     df = pd.read_parquet(filter_day(zpath, load_config(CONFIG)["aoi"], tmp_path / "out"))
     assert sorted(df["mmsi"]) == [219000001, 219000002]
+
+
+def test_download_day_resumes_after_dropped_connection(tmp_path, monkeypatch):
+    import io
+    import urllib.request
+    from datetime import date
+
+    from messina import dma_ais
+
+    payload = bytes(range(256)) * 40  # 10,240 bytes
+    calls = []
+
+    class FakeResp(io.BytesIO):
+        def __init__(self, data, headers):
+            super().__init__(data)
+            self.headers = headers
+
+    def fake_urlopen(req, timeout):
+        calls.append(req.get_method())
+        if req.get_method() == "HEAD":
+            return FakeResp(b"", {"Content-Length": str(len(payload))})
+        start = int(req.headers["Range"].split("=")[1].rstrip("-"))
+        # First GET drops the connection after 4,000 bytes; the second finishes.
+        end = 4000 if start == 0 else len(payload)
+        return FakeResp(payload[start:end], {})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    out = dma_ais.download_day("http://x", date(2026, 1, 1), tmp_path)
+    assert out.read_bytes() == payload
+    assert calls == ["HEAD", "GET", "GET"]
