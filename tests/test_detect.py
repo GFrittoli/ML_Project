@@ -49,3 +49,23 @@ def test_match_ais_one_to_one_with_distance_limit():
     # better than det1->ship1 (50 m) + det0->ship2 (400 m) = 450 m.
     assert out["mmsi"].tolist()[:2] == [1, 2]
     assert np.isnan(out["mmsi"].iloc[2])   # 5 km away: unmatched
+
+
+def test_median_composite_removes_a_ship_seen_once(tmp_path):
+    import rasterio
+
+    paths = []
+    for i in range(3):
+        a = np.full((20, 20), 40.0, dtype="float32")
+        if i == 0:
+            a[5, 5] = 70.0          # a ship present on one date only
+        p = tmp_path / f"s{i}.tif"
+        with rasterio.open(p, "w", driver="GTiff", width=20, height=20, count=1,
+                           dtype="float32", transform=from_origin(0, 200, 10, 10)) as dst:
+            dst.write(a, 1)
+        paths.append(p)
+    from messina.detect import median_composite
+
+    comp = median_composite(paths, block_rows=7)   # strips that don't divide 20
+    assert comp.shape == (20, 20)
+    assert comp[5, 5] == 40.0

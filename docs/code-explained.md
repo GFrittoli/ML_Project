@@ -683,6 +683,50 @@ out.loc[out.index[r], ["mmsi", "ship_type", "length", "sog", "match_dist"]] = [.
 ```
 Copies the ship's AIS info onto the matched detection row.
 
+### `median_composite(paths, block_rows)` and `scripts/build_sea_mask.py`: one mask for all dates
+
+**Why:** the per-image mask varied from 14% to 42% "sea" depending on the day
+(windy sea looks bright like land, wet fields look dark like sea), and some
+detections ended up on land. A mask built from **all dates together** is stable.
+
+```python
+srcs = [rasterio.open(p) for p in paths]
+if any((s.height, s.width) != (height, width) for s in srcs):
+    raise ValueError("all images must share the same grid")
+```
+Opens every cropped image. They must all be on the same 10 m UTM grid, which
+`crop_to_aoi` guarantees, because pixel (r, c) has to be the same spot in every image.
+
+```python
+for r0 in range(0, height, block_rows):
+    win = ((r0, min(r0 + block_rows, height)), (0, width))
+    stack = np.stack([s.read(1, window=win) for s in srcs])
+    out[win[0][0]:win[0][1]] = np.nanmedian(stack, axis=0)
+```
+Works in **strips** of 1,000 rows so memory stays small. `np.stack` piles the
+same strip from all 11 images into a 3-D array (date × row × col).
+`np.nanmedian(..., axis=0)` takes the median **along the date axis** for every
+pixel, ignoring NaN (no data).
+
+```python
+finally:
+    for s in srcs:
+        s.close()
+```
+`finally` runs even if something fails, so files are always closed.
+
+`build_sea_mask.py` runs the usual `sea_mask()` on that median image and saves
+`sea_mask.tif` (1 = sea) plus the composite itself.
+
+In `detect_ships.py`:
+```python
+if shared.exists():
+    with rasterio.open(shared) as m:
+        sea = (m.read(1) == 1) & np.isfinite(db)
+```
+If the shared mask exists, it's used, limited to pixels this particular image
+actually covers (`isfinite`: not NaN). Otherwise it falls back to the old per-image mask.
+
 ### `scripts/detect_ships.py`
 It runs the four steps above and logs counts and timings. Then it:
 ```python

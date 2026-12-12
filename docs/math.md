@@ -258,7 +258,10 @@ images** have a detection within radius *r* = 60 m.
 of ρ ships per km². The chance that *some* ship happens to be within 60 m of a
 given spot in one image is about
 
-$$p pprox ho \cdot \pi r^2 = ho \cdot \pi (0.06\ 	ext{km})^2 pprox 0.011\,ho$$
+$$p pprox 
+ho \cdot \pi r^2 = 
+ho \cdot \pi (0.06\ 	ext{km})^2 pprox 0.011\,
+ho$$
 
 Even in a shipping lane with ρ = 1 ship/km², p ≈ 1%. Being there by chance in 3
 images out of 11 is then roughly $inom{11}{3} p^3 pprox 165 	imes 10^{-6} pprox 0.02\%$.
@@ -269,3 +272,25 @@ A turbine, though, is there 11 times out of 11. So "≥ 3 scenes" separates them
 A k-d tree splits the plane in halves again and again (alternately along x and y),
 so a "neighbours within r" query only looks into nearby boxes. That's
 ~log N steps instead of N.
+
+---
+
+## 14. Why the median (and not the mean) across dates
+
+For one pixel we have 11 values, one per date. Suppose the sea pixel is ~38 dB on
+10 dates, but a ship sits on it once at 70 dB:
+
+- **Mean** in power: the single ship is ~1,500× brighter, so it drags the average up by
+  ~+20 dB → it looks like land/clutter.
+- **Median** (the middle value after sorting): still ~38 dB. One extreme value
+  can't move it.
+
+The median ignores anything present in fewer than half the dates: ships,
+a windy day, a wet field after rain. It keeps what's there most of the time.
+That's exactly what a land/sea map should show. (In statistics this is called a
+**robust** estimator: its "breakdown point" is 50%, versus 0% for the mean,
+where one bad value can move it arbitrarily far.)
+
+**Result on our data:** per-image masks gave 14–42% "sea". The shared mask gives
+42% on every date, the detections on land disappeared, and the AIS ships found on open
+sea went from 238 of 273 (87%) to **295 of 329 (90%)**.

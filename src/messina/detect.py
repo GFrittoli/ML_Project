@@ -169,3 +169,30 @@ def unmatched_ais(matched: pd.DataFrame, ships: pd.DataFrame) -> pd.DataFrame:
     """AIS ships that no detection was paired with."""
     return ships[~ships["mmsi"].isin(matched["mmsi"].dropna())]
 
+
+
+def median_composite(paths: list, block_rows: int = 1000) -> np.ndarray:
+    """Pixel-wise median of several co-registered images (same grid).
+
+    The median over many dates removes things that come and go (ships, wind
+    patterns, a wet field on one day) and keeps what is always there (sea
+    dark, land bright). Computed in horizontal strips of ``block_rows`` rows
+    so only one strip of every image is in memory at a time.
+    """
+    import rasterio
+
+    srcs = [rasterio.open(p) for p in paths]
+    try:
+        height, width = srcs[0].height, srcs[0].width
+        if any((s.height, s.width) != (height, width) for s in srcs):
+            raise ValueError("all images must share the same grid")
+        out = np.empty((height, width), dtype="float32")
+        for r0 in range(0, height, block_rows):
+            win = ((r0, min(r0 + block_rows, height)), (0, width))
+            stack = np.stack([s.read(1, window=win) for s in srcs])
+            with np.errstate(all="ignore"):
+                out[win[0][0]:win[0][1]] = np.nanmedian(stack, axis=0)
+        return out
+    finally:
+        for s in srcs:
+            s.close()

@@ -45,8 +45,18 @@ def main() -> int:
         transform, bounds = src.transform, src.bounds
 
     t = time.time()
-    sea = sea_mask(db)
-    log.info("1. Sea mask: %.0f%% of the image is open sea (%.0fs)", 100 * sea.mean(), time.time() - t)
+    shared = PROJECT_ROOT / "data/processed/s1/sea_mask.tif"
+    if shared.exists():
+        # One mask for all dates (scripts/build_sea_mask.py), limited to
+        # pixels this scene actually covers.
+        with rasterio.open(shared) as m:
+            sea = (m.read(1) == 1) & np.isfinite(db)
+        source = "shared multi-date mask"
+    else:
+        sea = sea_mask(db)
+        source = "this image only"
+    log.info("1. Sea mask (%s): %.0f%% of the image is open sea (%.0fs)",
+             source, 100 * sea.mean(), time.time() - t)
 
     t = time.time()
     hits = cfar(db_to_linear(np.nan_to_num(db, nan=0.0)), sea, k=args.k)
