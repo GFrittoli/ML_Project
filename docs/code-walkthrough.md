@@ -1,5 +1,7 @@
 # Code walkthrough (data collection stage)
 
+> For a line-by-line explanation see [code-explained.md](code-explained.md); for the math see [math.md](math.md).
+
 This explains every file written so far: what it does, how it works and why
 it was built that way. Read it top to bottom once; later use it as a map.
 

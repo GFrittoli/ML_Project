@@ -1,0 +1,247 @@
+# The math behind the code
+
+Each section explains one idea the code relies on, with the formula, the
+intuition, and a worked example with real numbers from this project. The
+matching code is in [`code-explained.md`](code-explained.md).
+
+**This file is updated every time new code needs new math.**
+
+---
+
+## 1. What a radar pixel measures
+
+Sentinel-1 sends a microwave pulse (wavelength 5.5 cm, "C-band") sideways
+and down, and records the echo. Each pixel stores a **digital number (DN)**
+proportional to the **amplitude** *A* of the echo.
+
+- **Calm water** acts like a mirror. The pulse bounces *away* from the satellite, so the pixel is dark.
+- **A ship** has a deck and a hull at right angles. Together with the sea surface they form a **corner reflector**: the wave bounces deck → hull → back to the satellite. That's a very strong echo, so the pixel is bright.
+- **Wind** roughens the sea, so more energy comes back and the sea looks greyer. This is why one fixed threshold can't work everywhere (§7).
+
+**Intensity** is amplitude squared, *I = A²*. It's proportional to the echo's power.
+
+---
+
+## 2. Decibels (dB)
+
+Radar brightness spans a huge range. A ship can be 10,000× brighter than calm
+sea. The logarithmic **decibel** scale compresses that:
+
+$$\text{dB} = 10\log_{10}(I) = 10\log_{10}(A^2) = 20\log_{10}(A)$$
+
+So `20 * log10(DN)` (amplitude) and `10 * log10(intensity)` give the same number.
+To go back: $I = 10^{\text{dB}/10}$ (`db_to_linear`).
+
+Useful rule: **+10 dB = 10× the power, +3 dB ≈ 2×.**
+In our image, calm sea is ~35–41 dB and ships reach 60–70 dB, i.e. 10²–10³·⁵
+(100 to 3,000) times brighter.
+
+Why use dB for **looking** but intensity for **statistics**? Averages and
+variances (§7) must be computed on the physical quantity (power). The mean of
+the dB values is *not* the dB of the mean.
+
+---
+
+## 3. Speckle: why the sea looks grainy
+
+Inside each 10 m pixel there are many small scatterers (wavelets). Their echoes
+add up with random phases, sometimes reinforcing and sometimes cancelling.
+The result is **speckle**: random grain, even over perfectly uniform sea.
+
+Statistics: averaging *L* independent looks (Sentinel-1 GRD has *L* ≈ 4.4, the
+"equivalent number of looks") makes intensity follow a **Gamma distribution**:
+
+$$p(I) = \frac{L^L I^{L-1}}{\Gamma(L)\,\mu^L} e^{-L I/\mu}, \qquad \text{mean } = \mu,\quad \text{std } = \frac{\mu}{\sqrt{L}}$$
+
+The key fact is that **the tail is much heavier than a Gaussian's.** Very bright
+speckle pixels are rare but far from impossible. See §7 for why that mattered.
+
+---
+
+## 4. Linear interpolation (AIS position at image time)
+
+A ship reports position $P_a$ at time $t_a$ and $P_b$ at $t_b$. The image was
+taken at $t$, with $t_a \le t \le t_b$. Assuming straight, constant-speed
+motion over a few seconds:
+
+$$f = \frac{t - t_a}{t_b - t_a}, \qquad P(t) = P_a + f\,(P_b - P_a)$$
+
+$f$ is the fraction of the way travelled: 0 at $a$, 1 at $b$.
+
+**Example:** reports at 05:23:45 (lat 55.700) and 05:23:55 (lat 55.702), image
+at 05:23:50, so $f = 5/10 = 0.5$ and lat = 55.700 + 0.5·0.002 = **55.701**.
+
+Doing this with latitude/longitude directly is fine over seconds (metres), because the
+Earth's curvature is negligible at that scale.
+
+---
+
+## 5. Otsu's threshold (sea vs land)
+
+After smoothing, the image histogram has two humps: dark sea and bright land.
+Otsu's method picks the cut value *t* that best separates them. It
+**maximises the between-class variance**:
+
+$$\sigma_B^2(t) = w_0(t)\,w_1(t)\,\big(m_0(t) - m_1(t)\big)^2$$
+
+- $w_0, w_1$ = number of pixels below / above *t*
+- $m_0, m_1$ = their average values
+
+Intuition: we want both groups to be big *and* far apart. This is equivalent to
+minimising the spread *inside* each group. The code computes $\sigma_B^2$ for all
+256 possible cuts at once using running sums (`cumsum`).
+
+---
+
+## 6. Morphology (cleaning the mask)
+
+The mask is a grid of True/False. With a small square "brush":
+
+- **Erosion**: a pixel stays True only if *all* its neighbours are True. That shrinks regions by 1 px.
+- **Dilation**: a pixel becomes True if *any* neighbour is True. That grows regions by 1 px.
+- **Opening** = erosion, then dilation. Small specks vanish (they're eroded to nothing and can't grow back), while big regions keep their shape.
+- **Closing** = dilation, then erosion. Small holes get filled.
+
+`binary_erosion(..., iterations=50)` = 50 px × 10 m = **500 m coastal buffer**.
+
+**Connected components** (`label`): a flood-fill gives each separate region its
+own number. Counting pixels per region lets us drop lakes under 50 km²
+(500,000 px × 100 m² per px).
+
+---
+
+## 7. CFAR: the detector
+
+### The test
+For each pixel with intensity $I$, we estimate the local sea from a **ring**
+around it: the square of side 81 px (810 m) minus the inner square of side 31 px (310 m).
+The inner "guard" area is excluded so the ship's own pixels don't inflate the
+background. Detection if
+
+$$I > \hat\mu + k\,\hat\sigma$$
+
+### Mean and variance from sums
+With $n$ ring pixels, $S_1 = \sum I$ and $S_2 = \sum I^2$:
+
+$$\hat\mu = \frac{S_1}{n}, \qquad \hat\sigma^2 = \frac{S_2}{n} - \hat\mu^2$$
+
+(variance = "mean of squares minus square of mean").
+
+### Why it's fast
+A ring sum = (sum over big square) − (sum over small square). A box sum can be
+computed for **every** pixel with a moving average (`uniform_filter`), whose
+cost doesn't depend on the window size. That's ~68 million pixels in ~6 s.
+
+### Why "Constant False Alarm Rate"
+The threshold adapts to the local $\hat\mu$, $\hat\sigma$. Calm or windy, the
+*probability that a pure-sea pixel passes* (the **false-alarm probability**,
+$P_{FA}$) stays about the same.
+
+### Why k = 5 failed and k = 12 works (real numbers)
+Expected false alarms = $P_{FA}$ × number of sea pixels (≈ 27 million here).
+
+| k | If sea were Gaussian | Gamma, L = 4.4 (§3) | Observed on 20 Nov |
+|---|---|---|---|
+| 5 | 2.9·10⁻⁷ → ~8 px | 4.2·10⁻⁴ → ~11,000 px | **33,490 px** |
+| 12 | ~0 | 1.6·10⁻⁹ → ~0 px | 3,251 px (mostly real targets) |
+
+The Gaussian assumption underestimates false alarms by a factor of about 4,000. Real sea is
+even heavier-tailed than Gamma (wind streaks and waves add "texture").
+**Lesson: pick thresholds from the real distribution, not from a habit.**
+
+---
+
+## 8. Grouping pixels and the object centre
+
+Touching detected pixels (8-connectivity: diagonals count) form one object.
+Its position is the **intensity-weighted centre of mass**:
+
+$$\bar r = \frac{\sum_i I_i\,r_i}{\sum_i I_i}, \qquad \bar c = \frac{\sum_i I_i\,c_i}{\sum_i I_i}$$
+
+Brighter pixels pull the centre toward them. That's usually the ship's strongest
+reflector (superstructure), which is more stable than the blob's edge.
+
+---
+
+## 9. Pairing detections with AIS: the assignment problem
+
+We have *D* detections and *S* AIS ships, with distance $d_{ij}$ in metres.
+We want pairs where each detection and each ship is used **at most once**,
+minimising the total distance:
+
+$$\min \sum_{i,j} d_{ij}\,x_{ij} \quad \text{with } x_{ij}\in\{0,1\},\ \textstyle\sum_j x_{ij}\le 1,\ \sum_i x_{ij}\le 1$$
+
+The **Hungarian algorithm** (`linear_sum_assignment`) solves this exactly.
+
+**Why not just "nearest ship"?** Greedy can be wrong. Detections at x = 0 and
+x = 100 m, ships at 50 m and 400 m:
+- Greedy: det(100)→ship(50) costs 50, which leaves det(0)→ship(400) at 400. **Total 450 m.**
+- Optimal: det(0)→ship(50) costs 50 and det(100)→ship(400) costs 300. **Total 350 m.**
+
+(This is exactly the case in `test_match_ais_one_to_one_with_distance_limit`.)
+Pairs farther apart than 1 km get cost 10⁹, so they're never chosen, and they're
+dropped afterwards.
+
+Distance: in UTM metres, $d = \sqrt{\Delta x^2 + \Delta y^2}$ (`np.hypot`).
+
+---
+
+## 10. Coordinates, map grids and reprojection
+
+- **WGS84 lat/lon (EPSG:4326)**: angles on the globe. One degree of longitude isn't a fixed distance (at 55.7 °N it's ~63 km, versus ~111 km for latitude).
+- **UTM zone 33N (EPSG:32633)**: a flat projection in **metres** (easting x, northing y), accurate within its 6°-wide zone. That makes "10 m pixels" and "1 km radius" meaningful.
+
+**Affine transform**: a regular grid maps pixel (row, col) to map (x, y) with
+
+$$x = x_0 + (c + 0.5)\cdot 10, \qquad y = y_0 - (r + 0.5)\cdot 10$$
+
+($x_0, y_0$ = top-left corner. The minus sign is there because rows go *down* while northing goes *up*. The +0.5 points at the pixel centre.)
+
+**Ground control points (GCPs)**: the raw radar image is *not* a regular grid.
+It carries a lattice of (row, col) → (lon, lat) tie points. GDAL fits a smooth
+**polynomial** through them, roughly
+
+$$\text{lon} \approx a_0 + a_1 c + a_2 r + a_3 c r + \dots$$
+
+and uses it (and its inverse) to find, for each output map pixel, where to
+read in the radar image.
+
+**Bilinear resampling**: that read position is usually between 4 pixels.
+With fractional offsets $u, v \in [0,1)$:
+
+$$I = (1-u)(1-v)\,I_{00} + u(1-v)\,I_{01} + (1-u)v\,I_{10} + uv\,I_{11}$$
+
+**AOI coverage**: $\text{coverage} = \dfrac{\text{area}(\text{footprint} \cap \text{box})}{\text{area}(\text{box})}$.
+
+---
+
+## 11. Why moving ships appear shifted (Doppler azimuth shift)
+
+The satellite works out *along-track* position (azimuth) from the **Doppler
+frequency** of the echo, which changes as the satellite flies past a target. If the
+target itself moves toward or away from the radar with speed $v_r$, its
+Doppler gets an extra shift, and the processor places it at the wrong azimuth:
+
+$$\Delta x \approx -\frac{R}{V}\,v_r$$
+
+- $R$ ≈ 850 km = distance satellite → ship
+- $V$ ≈ 7,600 m/s = satellite speed
+- So $R/V$ ≈ **112 m of shift per 1 m/s** of radial speed.
+
+A ferry at 13 knots (6.7 m/s) moving mostly toward the radar can shift by
+**several hundred metres** along the flight direction. For our descending pass
+that's roughly north–south. That matches what we saw (median 125–140 m, up
+to ~400 m), and it's why we pair detections within **1 km** instead of trusting the AIS pixel.
+
+---
+
+## 12. Recall and precision (how we score the detector)
+
+- **Recall** = found ships ÷ all real ships. On 20 Nov: 23 / 26 = **88%**.
+- **Precision** = real ships ÷ everything we flagged. 23 / 100 = 23% *if* all
+  77 unmatched objects were false. Many are fixed structures (wind turbines, bridge) or
+  boats without AIS, so the true precision is higher. The next step
+  (persistence across dates) will separate those.
+
+Raising *k* trades recall for precision. We picked k = 12 because going from 5 to 12
+cut objects from 2,654 to 169 while losing only 3 of 30 ships.

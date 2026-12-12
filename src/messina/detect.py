@@ -19,7 +19,6 @@ import pandas as pd
 import rasterio.transform
 from scipy import ndimage
 from scipy.optimize import linear_sum_assignment
-from scipy.spatial import cKDTree
 
 
 def db_to_linear(db: np.ndarray) -> np.ndarray:
@@ -170,6 +169,3 @@ def unmatched_ais(matched: pd.DataFrame, ships: pd.DataFrame) -> pd.DataFrame:
     """AIS ships that no detection was paired with."""
     return ships[~ships["mmsi"].isin(matched["mmsi"].dropna())]
 
-
-__all__ = ["sea_mask", "otsu_threshold", "cfar", "group_detections", "match_ais",
-           "unmatched_ais", "db_to_linear", "cKDTree"]
