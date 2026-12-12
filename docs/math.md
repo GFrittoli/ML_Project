@@ -245,3 +245,27 @@ to ~400 m), and it's why we pair detections within **1 km** instead of trusting 
 
 Raising *k* trades recall for precision. We picked k = 12 because going from 5 to 12
 cut objects from 2,654 to 169 while losing only 3 of 30 ships.
+
+---
+
+## 13. Finding fixed objects across images
+
+**Idea:** a ship's position is effectively random from one image to the next, while a
+turbine's position is fixed. Count, for each detection, how many **different
+images** have a detection within radius *r* = 60 m.
+
+**How unlikely is it for ships to fool this?** Suppose busy water has a density
+of ρ ships per km². The chance that *some* ship happens to be within 60 m of a
+given spot in one image is about
+
+$$p pprox ho \cdot \pi r^2 = ho \cdot \pi (0.06\ 	ext{km})^2 pprox 0.011\,ho$$
+
+Even in a shipping lane with ρ = 1 ship/km², p ≈ 1%. Being there by chance in 3
+images out of 11 is then roughly $inom{11}{3} p^3 pprox 165 	imes 10^{-6} pprox 0.02\%$.
+A turbine, though, is there 11 times out of 11. So "≥ 3 scenes" separates them cleanly.
+(Ferries in port do repeat, but the coastal mask already removes ports.)
+
+**k-d tree:** comparing every detection with every other one costs N² operations.
+A k-d tree splits the plane in halves again and again (alternately along x and y),
+so a "neighbours within r" query only looks into nearby boxes. That's
+~log N steps instead of N.

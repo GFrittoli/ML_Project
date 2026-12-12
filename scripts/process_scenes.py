@@ -1,0 +1,76 @@
+#!/usr/bin/env python
+"""Run the whole per-image pipeline on every downloaded scene, then flag fixed objects.
+
+For each data/raw/s1/*.SAFE.zip whose AIS day is already filtered:
+  1. scripts/overlay_ais.py  -> crop + AIS positions at image time (skipped if done)
+  2. scripts/detect_ships.py -> detections paired with AIS
+Then pools all detections and marks spots seen in >= --min-scenes images as
+static (wind turbines, bridge pillars). Writes data/processed/detections_all.csv.
+
+Example:
+    python scripts/process_scenes.py
+"""
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+from messina.dma_ais import load_config
+from messina.static_clutter import flag_static
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def run(script: str, arg: str) -> None:
+    """Run another script of this project with the same Python, stop on failure."""
+    subprocess.run([sys.executable, str(PROJECT_ROOT / "scripts" / script), arg], check=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--min-scenes", type=int, default=3)
+    parser.add_argument("--radius", type=float, default=60.0)
+    args = parser.parse_args()
+
+    ais_dir = PROJECT_ROOT / load_config(PROJECT_ROOT / "configs/dma_ais.toml")["output"]["processed_dir"]
+    frames = []
+    for safe_zip in sorted((PROJECT_ROOT / "data/raw/s1").glob("*.SAFE.zip")):
+        scene = safe_zip.name.removesuffix(".SAFE.zip")
+        day = f"{scene[17:21]}-{scene[21:23]}-{scene[23:25]}"   # from ..._YYYYMMDDT...
+        if not (ais_dir / f"aisdk-{day}.parquet").exists():
+            print(f"skip {scene}: AIS for {day} not downloaded yet")
+            continue
+        print(f"\n=== {scene} ===")
+        if not (PROJECT_ROOT / f"data/processed/labels/{scene}.csv").exists():
+            run("overlay_ais.py", str(safe_zip))
+        run("detect_ships.py", scene)
+        d = pd.read_csv(PROJECT_ROOT / f"data/processed/detections/{scene}.csv")
+        d.insert(0, "scene", scene)
+        frames.append(d)
+
+    if not frames:
+        print("No scenes ready.")
+        return 1
+    dets = pd.concat(frames, ignore_index=True)
+    dets["static"] = flag_static(dets, radius=args.radius, min_scenes=args.min_scenes)
+    out = PROJECT_ROOT / "data/processed/detections_all.csv"
+    dets.to_csv(out, index=False)
+
+    matched = dets["mmsi"].notna()
+    print(f"\n{len(frames)} scenes, {len(dets)} detections")
+    print(f"  static (seen in >= {args.min_scenes} scenes): {dets['static'].sum()}")
+    print(f"  paired with AIS (training examples): {matched.sum()}")
+    print(f"  moving, no AIS: {(~dets['static'] & ~matched).sum()}")
+    print(f"  static but paired with AIS (check these): {(dets['static'] & matched).sum()}")
+    print("\nTraining examples by ship type:")
+    print(dets.loc[matched, "ship_type"].value_counts().to_string())
+    print("Saved", out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

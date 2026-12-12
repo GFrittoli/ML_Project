@@ -677,7 +677,65 @@ ships it could actually see (not ones in port). Then it saves
 
 ---
 
-## 7. `src/messina/ais_recorder.py` (parked, Messina live feed)
+## 7. `src/messina/static_clutter.py`: things that never move
+
+```python
+xy = dets[["x", "y"]].to_numpy()
+scenes = dets["scene"].to_numpy()
+```
+Takes the detections of **all** images together: their map positions (an N×2
+array) and the image each came from.
+
+```python
+tree = cKDTree(xy)
+neighbours = tree.query_ball_point(xy, r=radius)
+```
+A **k-d tree** is an index that answers "which points are within 60 m of this
+one?" quickly, without comparing every pair (math.md §13).
+`query_ball_point` returns, for every detection, the list of row numbers of its
+neighbours, itself included.
+
+```python
+n_scenes = np.array([len(set(scenes[idx])) for idx in neighbours])
+return pd.Series(n_scenes >= min_scenes, index=dets.index)
+```
+For each detection: look up the scenes of its neighbours, and `set(...)` removes
+duplicates, so two detections in the *same* image count once. If the spot shows
+up in at least 3 different images, it's static (True).
+
+## 8. `scripts/process_scenes.py`: run everything on every image
+
+```python
+for safe_zip in sorted((PROJECT_ROOT / "data/raw/s1").glob("*.SAFE.zip")):
+    scene = safe_zip.name.removesuffix(".SAFE.zip")
+    day = f"{scene[17:21]}-{scene[21:23]}-{scene[23:25]}"
+```
+Loops over every downloaded image. `glob` finds files matching a pattern. The
+date is cut out of the product name by position: characters 17–24 are `YYYYMMDD`.
+
+```python
+if not (ais_dir / f"aisdk-{day}.parquet").exists():
+    continue
+if not (PROJECT_ROOT / f"data/processed/labels/{scene}.csv").exists():
+    run("overlay_ais.py", str(safe_zip))
+run("detect_ships.py", scene)
+```
+Skips images whose AIS day isn't ready yet. It crops and computes AIS positions only if
+not already done, then runs detection. `run` starts the other script with
+`subprocess.run(..., check=True)`, the same as typing it in a terminal, and stops if
+it fails.
+
+```python
+dets = pd.concat(frames, ignore_index=True)
+dets["static"] = flag_static(dets, radius=args.radius, min_scenes=args.min_scenes)
+```
+Stacks all images' detections into one table and adds the `static` column.
+The summary counts: training examples (paired with AIS), static objects, and
+moving objects without AIS.
+
+---
+
+## 9. `src/messina/ais_recorder.py` (parked, Messina live feed)
 
 The short version is in `code-walkthrough.md` §2. The key lines:
 
@@ -699,7 +757,7 @@ Exponential backoff with jitter: wait 1, 2, 4… s (max 60), plus a random extra
 
 ---
 
-## 8. Tests (`tests/`)
+## 10. Tests (`tests/`)
 
 Each `test_*` function builds tiny fake data and `assert`s the result.
 Examples:
@@ -707,6 +765,7 @@ Examples:
 - `test_interpolates_halfway`: reports at −10 s and +10 s. The position at 0 s must be exactly halfway.
 - `test_cfar_finds_both_ships_and_little_else`: a synthetic 400×400 image with land, speckle and 2 "ships". The detector must find exactly 2 objects.
 - `test_match_ais_one_to_one_with_distance_limit`: checks the Hungarian pairing beats the greedy "closest first" choice.
+- `test_turbine_seen_in_every_scene_is_static_ship_is_not`: a fake turbine (same spot in 4 images) is flagged, and a ship moving 800 m between images is not.
 
 `monkeypatch` (in `test_fetch_all_paginates`) temporarily swaps the real
 internet call for a fake one, so the test runs offline in milliseconds.
