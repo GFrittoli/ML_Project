@@ -203,10 +203,10 @@ in milliseconds without downloading 570 MB.
   swap files.
 - `.env.example`: a template showing which secrets exist, without values.
 
-## What comes next
+## Where we are
 
-1. Find dates when Sentinel-1 passed over the Øresund and download AIS only
-   for those days.
-2. Download the matching Sentinel-1 images.
-3. Match each AIS ship position (interpolated to the image time) to the
-   bright spot in the radar image → labelled training examples.
+1. Done: AIS days and Sentinel-1 images for 11 dates over the Øresund.
+2. Done: ship detection (CFAR), pairing with AIS, fixed-object filter (code-explained §6–8).
+3. Done: 64×64 chips around 276 AIS-paired ships, and a first CNN that predicts
+   class and length (code-explained §12–15, math.md §15–19).
+4. Next: more images (more training ships), then run the model on Messina.

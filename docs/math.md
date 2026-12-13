@@ -258,13 +258,10 @@ images** have a detection within radius *r* = 60 m.
 of ρ ships per km². The chance that *some* ship happens to be within 60 m of a
 given spot in one image is about
 
-$$p pprox 
-ho \cdot \pi r^2 = 
-ho \cdot \pi (0.06\ 	ext{km})^2 pprox 0.011\,
-ho$$
+$$p \approx \rho \cdot \pi r^2 = \rho \cdot \pi (0.06\ \text{km})^2 \approx 0.011\,\rho$$
 
 Even in a shipping lane with ρ = 1 ship/km², p ≈ 1%. Being there by chance in 3
-images out of 11 is then roughly $inom{11}{3} p^3 pprox 165 	imes 10^{-6} pprox 0.02\%$.
+images out of 11 is then roughly $\binom{11}{3} p^3 \approx 165 \times 10^{-6} \approx 0.02\%$.
 A turbine, though, is there 11 times out of 11. So "≥ 3 scenes" separates them cleanly.
 (Ferries in port do repeat, but the coastal mask already removes ports.)
 
@@ -294,3 +291,136 @@ where one bad value can move it arbitrarily far.)
 **Result on our data:** per-image masks gave 14–42% "sea". The shared mask gives
 42% on every date, the detections on land disappeared, and the AIS ships found on open
 sea went from 238 of 273 (87%) to **295 of 329 (90%)**.
+
+---
+
+## 15. Normalising the input
+
+The network multiplies inputs by weights that start small and random (around ±0.1).
+If raw chips (values around 48 dB) went in, every first-layer output would be huge
+and the gradients would explode or vanish. So each chip becomes
+
+$$z = \frac{x - \operatorname{median}(x)}{10}$$
+
+The sea goes to ≈ 0 and a ship 20–30 dB above the sea goes to +2…+3. Using the
+**median** of the chip (not of the whole image) also removes the wind:
+a windy day lifts all sea pixels by a few dB, and the median moves with them (see §14 on why the median is robust).
+
+---
+
+## 16. What a convolutional network computes
+
+**Convolution.** A 3×3 filter has 9 weights $w_{ij}$ and a bias $b$. At every
+pixel it computes
+
+$$y(r,c) = b + \sum_{i=-1}^{1}\sum_{j=-1}^{1} w_{ij}\, x(r+i,\,c+j)$$
+
+so the **same 9 weights** are reused at every position. A filter that has
+learned "bright line running north-east" fires wherever such a line is. With 16
+input maps the filter has 16×9 weights and sums over all of them.
+
+**ReLU:** $\max(0, y)$. Without it, stacked layers would collapse into one
+linear operation, and linear operations can't separate "long and thin" from
+"short and round".
+
+**Max-pooling 2×2** keeps the largest of 4 values. After 3 poolings one number
+summarises a 16×16 pixel area (160 m), which is the size of a ship.
+
+**Batch normalisation:** for each filter, over a batch,
+$\hat y = \gamma\,\frac{y - \mu_{batch}}{\sigma_{batch}} + \beta$, with $\gamma,\beta$ learned.
+At test time the stored running averages of μ and σ are used instead.
+
+**Learning = gradient descent.** The loss $L$ is a number that is large when the
+guesses are bad. Back-propagation (the chain rule of calculus, applied layer by
+layer) gives $\partial L / \partial w$ for every weight. Then every weight takes a small step downhill:
+
+$$w \leftarrow w - \eta\, \frac{\partial L}{\partial w}$$
+
+where η is the **learning rate**. **Adam** is a refinement: it keeps a running mean
+of each weight's gradient (momentum, to smooth the noise of small batches) and of
+its square (so each weight gets its own step size).
+
+**Cosine schedule:** $\eta_t = \tfrac{\eta_0}{2}\left(1 + \cos\frac{\pi t}{T}\right)$
+for epoch $t$ of $T$. It starts at η₀ = 3·10⁻⁴ and glides to 0, so the last epochs
+make tiny adjustments instead of jumping around.
+
+---
+
+## 17. Softmax and cross-entropy (the class error)
+
+The class head gives 4 scores $s_k$. **Softmax** turns them into probabilities:
+
+$$p_k = \frac{e^{s_k}}{\sum_j e^{s_j}}$$
+
+Scores (2, 0, 0, −1) become (0.80, 0.11, 0.11, 0.04). The **cross-entropy** loss for
+a chip whose true class is $t$ is
+
+$$L_{class} = -\,w_t \log p_t$$
+
+If the model gives the true class 0.80, the loss is 0.22. At 0.04 it's 3.2. Confident
+wrong answers are punished hardest. $w_t$ is the **class weight**:
+
+$$w_k = \frac{N}{K\, n_k}$$
+
+(N chips, K = 4 classes, $n_k$ chips of class k). With our training set, Cargo (104 chips) gets
+0.51 and Passenger (19 chips) 2.78. A Passenger mistake costs as much as about 5.5 Cargo
+mistakes, so ignoring the small classes no longer pays.
+
+---
+
+## 18. Predicting length on a log scale, and the Huber loss
+
+Lengths run from 5 m to 274 m. If the network predicted metres directly, a
+40 m error on a 250 m tanker and a 40 m error on a 15 m tug would count the same. But the first is
+a 16% error and the second is 270%. On the log scale
+
+$$\log \hat L - \log L = \log \frac{\hat L}{L}$$
+
+is a **relative** error: a 10% overestimate costs ≈ 0.095 whatever the ship's size.
+
+The **Huber** (smooth L1) loss on $d = \log\hat L - \log L$:
+
+$$h(d) = \begin{cases} \tfrac12 d^2 & |d| < 1 \\ |d| - \tfrac12 & |d| \ge 1 \end{cases}$$
+
+It's quadratic for small errors (smooth, precise) and linear for big ones, so a single
+wrong AIS length (transponders sometimes send nonsense) can't dominate the training.
+The total loss is $L_{class} + \lambda\, h$, with λ = `--length-weight` = 1.
+
+---
+
+## 19. Honest testing: splitting by date, validation, baselines
+
+**Why by date.** The same ferry crosses the Øresund in almost every image. With a
+random split, the test set would contain ferries the network already saw in
+training, and the score would measure memory, not skill. Holding out whole
+dates (11-12, 11-19, 11-20 → 65 chips) asks the real question: *how well does it
+do on a day it has never seen?* That's the situation in Messina.
+
+**Why a separate validation set.** Every choice made by looking at test scores
+(learning rate, number of epochs…) leaks a little of the test set into the model.
+So choices were made with the test dates **removed** (`--drop-dates`), scoring on
+two other dates (10-31, 11-07). The test dates were used **once**, at the end.
+
+**Why baselines.** 46% accuracy sounds bad, but it's what "always say Cargo" gets.
+A score is only meaningful next to the simplest rule that needs no learning.
+
+**Small-sample noise.** With n = 65 test chips, an accuracy p has a standard error of
+
+$$\sqrt{\frac{p(1-p)}{n}} = \sqrt{\frac{0.4 \cdot 0.6}{65}} \approx 6\%$$
+
+so 40% means "somewhere around 28–52%". The validation runs (about 50 chips) moved by
+10 points just from changing the number of epochs. With this little data, differences of
+a few points are noise.
+
+**First results (run 1, 211 training chips):**
+
+| | model | simple rule |
+|---|---|---|
+| class accuracy | 40% | 46% (always Cargo) |
+| balanced accuracy | 39% | 25% (chance) |
+| median length error | 28 m | 32 m (always median), 29 m (bright spot × 10 m) |
+
+The network picks up some signal: it is well above chance on the rarer classes, and best on
+"Other" (7 of 9), which are mostly small boats. It doesn't yet beat the simple rules
+overall. The training curves show the usual sign of **too little data**: training
+accuracy keeps rising while test accuracy stays flat. The cure is more examples.

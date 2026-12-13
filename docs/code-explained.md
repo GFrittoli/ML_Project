@@ -876,6 +876,228 @@ Examples:
 - `test_cfar_finds_both_ships_and_little_else`: a synthetic 400×400 image with land, speckle and 2 "ships". The detector must find exactly 2 objects.
 - `test_match_ais_one_to_one_with_distance_limit`: checks the Hungarian pairing beats the greedy "closest first" choice.
 - `test_turbine_seen_in_every_scene_is_static_ship_is_not`: a fake turbine (same spot in 4 images) is flagged, and a ship moving 800 m between images is not.
+- `test_cut_chip_centred_and_refuses_edges`: a bright pixel at (50, 50) must land in the middle of the chip. Chips that leave the image or contain empty (NaN) pixels are refused.
+- `test_normalise_removes_sea_level`: the same chip made 7 dB brighter (a windier day) must give exactly the same normalised chip.
+- `test_shipnet_output_shapes`: 5 fake chips in, 5×4 class scores and 5 lengths out.
+- `test_augment_keeps_pixel_values`: rotating or mirroring moves pixels around but never changes them.
 
 `monkeypatch` (in `test_fetch_all_paginates`) temporarily swaps the real
 internet call for a fake one, so the test runs offline in milliseconds.
+
+---
+
+## 12. `src/messina/chips.py`: small images around each ship
+
+```python
+CLASSES = ["Cargo", "Tanker", "Passenger", "Other"]
+
+def class_index(ship_type) -> int:
+    return CLASSES.index(ship_type) if ship_type in CLASSES else CLASSES.index("Other")
+```
+AIS has about 15 ship types, but most have only a handful of examples (7 military,
+3 pilot boats…). A network can't learn a class from 3 pictures, so everything
+except the three big groups goes into **Other** (tugs, dredgers, fishing,
+sailing…). `CLASSES.index("Tanker")` gives 1: the network works with numbers, not words.
+
+```python
+m = re.search(r"_(\d{4})(\d{2})(\d{2})T\d{6}_", scene)
+```
+`scene_date` pulls the date out of the product name with a **regular expression**:
+`\d{4}` means "4 digits", the brackets capture year, month and day, and `T\d{6}`
+matches the time that follows. Result: `2026-10-02`.
+
+```python
+keep = dets["mmsi"].notna() & ~dets["static"].astype(bool) & (dets["length"] > 0)
+```
+`training_rows` keeps a detection only if it is **paired with AIS** (it has an MMSI,
+so we know the truth), **not static** (not a turbine), and its AIS length is
+known (some transponders send 0). `~` means "not", `&` means "and", element by element.
+Two new columns are added: `cls` (0–3) and `date`.
+
+```python
+half = size // 2
+r0, c0 = int(round(row)) - half, int(round(col)) - half
+if r0 < 0 or c0 < 0 or r0 + size > db.shape[0] or c0 + size > db.shape[1]:
+    return None
+chip = db[r0:r0 + size, c0:c0 + size]
+```
+`cut_chip`: the detection centre (row, col) is rounded to a whole pixel, and the
+top-left corner is 32 pixels up and left of it. `db[r0:r0+64, c0:c0+64]` is a
+**slice**: rows r0 to r0+63 and columns c0 to c0+63, a 64×64 window = 640 m × 640 m.
+A window that would stick out of the image, or that contains NaN (no data), is skipped.
+
+```python
+return ((chip - np.median(chip)) / 10.0).astype(np.float32)
+```
+`normalise`: most of a chip is sea, so its **median is the sea level**. Subtracting it
+makes the sea ≈ 0 on every date (the sea is brighter when it's windy). Dividing by 10
+puts the ship at about +1 to +3. Neural networks learn best when inputs are around
+−1…+3, not around 48 (math.md §15).
+
+```python
+return np.isin(dates, test_dates)
+```
+`split_by_date`: True for every chip whose date is in the test list. **Whole dates**
+are held out, never single chips, because the same ship can appear in two images
+of the same week. With a random split, the network could "recognise" a ship it
+already saw instead of learning ships in general (math.md §19).
+
+## 13. `scripts/make_chips.py`: build the dataset file
+
+```python
+for scene, group in rows.groupby("scene"):
+    with rasterio.open(PROJECT_ROOT / f"data/processed/s1/{scene}_vv_db.tif") as src:
+        db = src.read(1)
+    for i, r in group.iterrows():
+        chip = cut_chip(db, r["row"], r["col"], args.size)
+```
+`groupby("scene")` handles the ships image by image, so each 270 MB image is read
+**once** (not once per ship). `iterrows` walks over the ships of that image.
+The row and column were saved by `detect_ships.py`, so no coordinate maths is needed here.
+
+```python
+np.savez_compressed(out / "chips.npz", X=np.stack(chips), cls=..., length=..., date=..., ...)
+```
+`np.stack` turns the list of 276 arrays of 64×64 into one array of shape
+(276, 64, 64). `savez_compressed` stores several named arrays in one zipped file
+(~4 MB). Training then loads it in a fraction of a second, without touching the big images.
+
+The picture `outputs/chips_examples.png` shows 6 chips per class with the AIS length.
+
+## 14. `src/messina/model.py`: the neural network
+
+```python
+def block(c_in, c_out):
+    return nn.Sequential(
+        nn.Conv2d(c_in, c_out, 3, padding=1), nn.BatchNorm2d(c_out), nn.ReLU(),
+        nn.Conv2d(c_out, c_out, 3, padding=1), nn.BatchNorm2d(c_out), nn.ReLU(),
+        nn.MaxPool2d(2),
+    )
+```
+One **block** of the network:
+- `Conv2d(c_in, c_out, 3, padding=1)`: `c_out` small 3×3 filters slide over the image. Each one learns to respond to a local pattern (a bright edge, a line at some angle…). `padding=1` adds a 1-pixel border so the size stays 64×64 (math.md §16).
+- `BatchNorm2d`: rescales each filter's output to mean 0 and spread 1 over the batch. This makes training faster and steadier.
+- `ReLU`: keeps positive values and sets negative ones to 0. This "bend" is what lets the network learn non-linear things.
+- `MaxPool2d(2)`: keeps the largest value of each 2×2 square. The image halves (64→32) and the next block "sees" a wider area.
+
+```python
+self.features = nn.Sequential(block(1, 16), block(16, 32), block(32, 64),
+                              nn.AdaptiveAvgPool2d(1), nn.Flatten())
+```
+Three blocks: 64×64×1 → 32×32×16 → 16×16×32 → 8×8×64. Early filters see edges,
+later ones see whole ship shapes. `AdaptiveAvgPool2d(1)` averages each of the
+64 maps into one number, so a chip becomes **64 numbers that describe it**.
+Averaging over position also means it doesn't matter exactly where in the chip the ship sits.
+
+```python
+self.dropout = nn.Dropout(0.3)
+self.class_head = nn.Linear(64, n_classes)
+self.length_head = nn.Linear(64, 1)
+```
+Two **heads** share the same 64 numbers:
+- `class_head`: 4 scores, one per class. The highest score is the answer.
+- `length_head`: one number, log(length in metres).
+
+`Dropout(0.3)` randomly zeroes 30% of the 64 numbers during training only, so the network
+can't rely on a single number. This fights **overfitting** (learning the training
+ships by heart). There are 72,565 weights in total, learned from 211 chips.
+
+```python
+k = torch.randint(0, 4, (x.shape[0],))
+flip = torch.rand(x.shape[0]) < 0.5
+c = torch.rot90(x[i], int(k[i]), dims=(1, 2))
+out[i] = torch.flip(c, dims=(2,)) if flip[i] else c
+```
+`augment` (**data augmentation**): each time a chip is used, it is turned by 0, 90,
+180 or 270 degrees and maybe mirrored. That gives 8 versions of every ship. A ship
+sailing north is the same ship as one sailing east, and this teaches the network that.
+
+```python
+counts = np.bincount(labels, minlength=n_classes)
+w = counts.sum() / (n_classes * counts)
+```
+`class_weights`: Cargo has 134 examples and Passenger 30. Mistakes on rare classes get
+a bigger weight in the loss, so the network can't win by always saying "Cargo" (math.md §17).
+
+## 15. `scripts/train.py`: training and testing
+
+```python
+d = dict(np.load(".../chips.npz"))
+keep = ~np.isin(d["date"], args.drop_dates)
+test = split_by_date(d["date"], args.test_dates)
+X = torch.tensor(d["X"]).unsqueeze(1)
+logL = torch.tensor(np.log(d["length"]))
+```
+Loads the chips. `--drop-dates` removes dates completely: used while **tuning**, to set aside
+the real test dates and score on other "validation" dates instead.
+`unsqueeze(1)` adds the channel axis: (N, 64, 64) → (N, 1, 64, 64), because convolution
+layers expect "number of channels" (1 for grey radar, 3 for a colour photo).
+Lengths are learned as `log(length)` (math.md §18).
+
+```python
+device = "cuda" if torch.cuda.is_available() else "cpu"
+model = ShipNet(len(CLASSES)).to(device)
+```
+Puts the network on the RTX 4050 GPU. `.to(device)` copies the weights into GPU memory.
+Each batch is copied there too.
+
+```python
+ce = nn.CrossEntropyLoss(weight=class_weights(...))
+huber = nn.SmoothL1Loss()
+opt = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=1e-4)
+sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
+```
+- `CrossEntropyLoss`: the class error (math.md §17).
+- `SmoothL1Loss`: the length error (Huber loss, math.md §18).
+- `Adam`: the optimiser that nudges the weights to lower the loss (math.md §16). `weight_decay` gently pulls weights towards 0, another guard against overfitting.
+- The **cosine schedule** shrinks the step size from 3e-4 to 0 over the epochs. In the first run, without it, accuracy jumped between 30% and 73% from one epoch to the next.
+
+```python
+for epoch in range(1, args.epochs + 1):
+    model.train()
+    order = torch.randperm(len(ytr))
+    for start in range(0, len(order), args.batch):
+        idx = order[start:start + args.batch]
+        xb = augment(Xtr[idx]).to(device)
+        scores, pred_logL = model(xb)
+        loss = ce(scores, ytr[idx]) + args.length_weight * huber(pred_logL, Ltr[idx])
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    sched.step()
+```
+**The training loop.** One **epoch** = every training chip seen once.
+- `model.train()` switches dropout and batch-norm to training behaviour.
+- `randperm` shuffles the order every epoch.
+- The chips go in **batches** of 32. For each batch:
+  1. augment and send to the GPU;
+  2. **forward pass**: the network's guesses;
+  3. the loss = class error + length error;
+  4. `zero_grad` clears the old gradients, `backward()` computes how each of the 72,565 weights should change to lower the loss (back-propagation), and `opt.step()` changes them.
+
+60 epochs × 7 batches = 420 small steps, taking a few seconds on the GPU.
+
+```python
+model.eval()
+with torch.no_grad():
+    scores, pred_logL = model(X)
+pred = scores.argmax(1)
+```
+`evaluate`: `eval()` turns dropout off and makes batch-norm use its stored averages.
+`no_grad()` skips the gradient bookkeeping, since we're only measuring. `argmax(1)` picks
+the class with the highest score. Lengths come back with `exp` (undoing the log).
+
+```python
+majority = np.bincount(ytr.numpy()).argmax()
+base_acc = (yte.numpy() == majority).mean()
+base_err = np.median(np.abs(np.median(np.exp(Ltr.numpy())) - true_len))
+px_err = np.median(np.abs(d["length_px"][test] * 10.0 - true_len))
+balanced = np.mean([(pred[yte == c] == c).mean() for c in ...])
+```
+**Baselines**: a model only means something if it beats simple rules.
+- "Always answer the most common class" (Cargo).
+- "Always answer the median training length".
+- "Length = longest side of the bright spot × 10 m" (the detector already measures this).
+
+**Balanced accuracy** is the average of the per-class hit rates. It's the fair score when classes have different sizes, and chance level is 25%.
+The **confusion matrix** counts, for each true class (row), what the model answered (column).
