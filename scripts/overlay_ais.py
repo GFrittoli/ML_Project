@@ -22,9 +22,9 @@ import pandas as pd  # noqa: E402
 import rasterio  # noqa: E402
 from pyproj import Transformer  # noqa: E402
 
-from messina.ais_match import positions_at  # noqa: E402
-from messina.dma_ais import load_config  # noqa: E402
-from messina.s1_crop import UTM33N, crop_to_aoi  # noqa: E402
+from straitwatch.ais_match import positions_at  # noqa: E402
+from straitwatch.dma_ais import load_config  # noqa: E402
+from straitwatch.s1_crop import UTM33N, crop_to_aoi  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 TYPE_COLORS = {"Cargo": "tab:orange", "Tanker": "tab:red", "Passenger": "tab:cyan",

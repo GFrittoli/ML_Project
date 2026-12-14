@@ -1,4 +1,4 @@
-# Doppler-aware AIS matcher (src/messina/doppler_match.py), see docs/math.md §21.
+# Doppler-aware AIS matcher (src/straitwatch/doppler_match.py), see docs/math.md §21.
 # Written by scripts/calibrate_matcher.py from data/processed/doppler_check.csv:
 # maximum-likelihood fit on 1306 correct pairs, 11 images.
 # Mean AIS lag 3.80 s (95% CI 3.23-4.27), likelihood-ratio test vs no lag: 165.3 (p = 8e-38).

@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 from dotenv import load_dotenv
 
-from messina.s1_download import credentials_from_env, download_product, get_token
+from straitwatch.s1_download import credentials_from_env, download_product, get_token
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 

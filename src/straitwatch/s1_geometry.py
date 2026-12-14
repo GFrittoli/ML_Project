@@ -25,7 +25,7 @@ import pandas as pd
 from pyproj import Transformer
 from scipy.interpolate import LinearNDInterpolator
 
-from messina.doppler import C
+from straitwatch.doppler import C
 
 
 def load_annotation(safe_zip: str | Path, pol: str = "vv") -> ET.Element:

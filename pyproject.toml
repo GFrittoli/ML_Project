@@ -3,9 +3,9 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "messina"
+name = "straitwatch"
 version = "0.1.0"
-description = "Ship detection and classification in the Strait of Messina from Sentinel-1 SAR"
+description = "Ship detection and classification in any sea strait from Sentinel-1 SAR"
 readme = "README.md"
 requires-python = ">=3.11"
 

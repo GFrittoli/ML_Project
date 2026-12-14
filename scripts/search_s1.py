@@ -11,8 +11,8 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from messina.dma_ais import load_config
-from messina.s1_catalog import search
+from straitwatch.dma_ais import load_config
+from straitwatch.s1_catalog import search
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 

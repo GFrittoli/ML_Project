@@ -2,8 +2,8 @@ import numpy as np
 import pandas as pd
 import torch
 
-from messina.chips import class_index, cut_chip, normalise, scene_date, split_by_date, training_rows
-from messina.model import ShipNet, augment, class_weights
+from straitwatch.chips import class_index, cut_chip, normalise, scene_date, split_by_date, training_rows
+from straitwatch.model import ShipNet, augment, class_weights
 
 
 def test_class_index_groups_rare_types_into_other():
@@ -65,3 +65,23 @@ def test_augment_keeps_pixel_values():
 def test_class_weights_favour_rare_classes():
     w = class_weights(np.array([0, 0, 0, 1]), 3)
     assert w[1] > w[0] and w[2] == 0
+
+
+def test_measure_blob_bar():
+    from straitwatch.chips import measure_blob
+    chip = np.zeros((64, 64), np.float32)
+    chip[32, 22:42] = 30.0          # a 20-pixel horizontal bar, 1 pixel wide
+    length, width = measure_blob(chip)
+    assert abs(length - 200) < 15 and abs(width - 10) < 1
+
+
+def test_normalise_absolute_keeps_brightness():
+    from straitwatch.chips import normalise_absolute
+    a = np.full((4, 4), -15.0, np.float32)
+    assert np.allclose(normalise_absolute(a, "vv"), 0) and np.allclose(normalise_absolute(a + 10, "vv"), 1)
+
+
+def test_shipnet_two_channels_and_scalars():
+    net = ShipNet(4, in_ch=2, n_scalars=2)
+    scores, length = net(torch.zeros(3, 2, 64, 64), torch.zeros(3, 2))
+    assert scores.shape == (3, 4) and length.shape == (3,)

@@ -1,6 +1,6 @@
 # The code, explained line by line
 
-This file walks through every module in `src/messina/` and every script in
+This file walks through every module in `src/straitwatch/` and every script in
 `scripts/`, in the order the data flows. Code is quoted in small blocks, and
 each block is followed by what it does and why.
 
@@ -27,7 +27,7 @@ The math behind the logic (formulas, statistics, geometry) is in
 
 ---
 
-## 1. `src/messina/dma_ais.py`: Danish AIS download and filter
+## 1. `src/straitwatch/dma_ais.py`: Danish AIS download and filter
 
 ### Imports and constants
 
@@ -250,7 +250,7 @@ day by day. `unlink()` deletes a file.
 
 ---
 
-## 2. `src/messina/s1_catalog.py`: which satellite images exist?
+## 2. `src/straitwatch/s1_catalog.py`: which satellite images exist?
 
 ```python
 def aoi_polygon(aoi):
@@ -320,7 +320,7 @@ saves `data/processed/s1_catalog.csv` and prints the table plus the total GB.
 
 ---
 
-## 3. `src/messina/s1_download.py`: download an image
+## 3. `src/straitwatch/s1_download.py`: download an image
 
 ```python
 def credentials_from_env():
@@ -374,7 +374,7 @@ download can outlast a token's 10 minutes.
 
 ---
 
-## 4. `src/messina/s1_crop.py`: cut out and map-project the image
+## 4. `src/straitwatch/s1_crop.py`: cut out and map-project the image
 
 ```python
 UTM33N = CRS.from_epsg(32633)
@@ -469,7 +469,7 @@ any GIS program knows where every pixel is. `deflate` compresses losslessly.
 
 ---
 
-## 5. `src/messina/ais_match.py`: where was each ship at image time?
+## 5. `src/straitwatch/ais_match.py`: where was each ship at image time?
 
 ```python
 near = ais[(ais["timestamp"] >= when - max_gap) & (ais["timestamp"] <= when + max_gap)]
@@ -536,7 +536,7 @@ Each figure is described in [`figures.md`](figures.md).
 
 ---
 
-## 6. `src/messina/detect.py`: find ships
+## 6. `src/straitwatch/detect.py`: find ships
 
 ### `db_to_linear(db)`
 ```python
@@ -776,7 +776,7 @@ the tint in the legend. See [`figures.md`](figures.md).
 
 ---
 
-## 7. `src/messina/static_clutter.py`: things that never move
+## 7. `src/straitwatch/static_clutter.py`: things that never move
 
 ```python
 xy = dets[["x", "y"]].to_numpy()
@@ -844,10 +844,10 @@ moving objects without AIS.
 
 ---
 
-## 9. `src/messina/ais_recorder.py` (parked, Messina live feed)
+## 9. `src/straitwatch/ais_recorder.py` (parked, live feed for the target strait)
 
-**Why it's parked.** This was the first piece of code, built to record live AIS over the Strait of
-Messina from aisstream.io. It works, but aisstream.io has almost no receivers near the strait, so it
+**Why it's parked.** This was the first piece of code, built to record live AIS over
+the target strait from aisstream.io. It works, but aisstream.io has almost no receivers near the strait, so it
 records next to nothing there. That is why training uses the Danish archive (§1) instead. The recorder
 is kept because it works for any area with coverage. Run it with `python scripts/record_ais.py`
 (Ctrl+C to stop); its settings are in `configs/ais.toml` (§22).
@@ -975,7 +975,7 @@ Examples:
 internet call for a fake one, so the test runs offline in milliseconds.
 `tmp_path` is a pytest *fixture*: a fresh temporary folder for each test, so tests never touch the real `data/`.
 
-Run them all with `conda activate messina` and then `python -m pytest -v tests/`.
+Run them all with `conda activate straitwatch` and then `python -m pytest -v tests/`.
 **Why tests matter here:** a wrong filter would silently produce bad labels, and bad labels quietly
 ruin a model. A 4-row fake file proves the logic in milliseconds without downloading 570 MB.
 
@@ -1029,7 +1029,7 @@ in the background.
 
 ---
 
-## 12. `src/messina/chips.py`: small images around each ship
+## 12. `src/straitwatch/chips.py`: small images around each ship
 
 ```python
 CLASSES = ["Cargo", "Tanker", "Passenger", "Other"]
@@ -1110,7 +1110,7 @@ The picture `outputs/chips_examples.png` shows 6 chips per class with the AIS le
 4×6 array of panels). That works because every chip uses the same scale (`vmin=-0.5, vmax=2.0`),
 in normalised units: (σ0 − chip median) / 10 dB, see §12. See [`figures.md`](figures.md).
 
-## 14. `src/messina/model.py`: the neural network
+## 14. `src/straitwatch/model.py`: the neural network
 
 ```python
 def block(c_in, c_out):
@@ -1166,6 +1166,10 @@ w = counts.sum() / (n_classes * counts)
 a bigger weight in the loss, so the network can't win by always saying "Cargo" (math.md §17).
 
 ## 15. `scripts/train.py`: training and testing
+
+> **Updated 2026-12-14:** `train.py` now trains several seeds, takes 1 or 2 image layers and optional
+> measured numbers, and writes everything to `outputs/runs/<tag>/`. The training loop below is unchanged;
+> the new parts are explained in §26.
 
 ```python
 d = dict(np.load(".../chips.npz"))
@@ -1255,7 +1259,7 @@ the loss has no unit; accuracy is a fraction from 0 to 1; length error is in met
 colourbar counts test chips. The dashed 1:1 line in the length plot has a legend entry.
 Both figures are described in [`figures.md`](figures.md).
 
-## 16. `src/messina/doppler.py`: the Doppler shift, forward and backward
+## 16. `src/straitwatch/doppler.py`: the Doppler shift, forward and backward
 
 Small **pure** functions: numbers in, numbers out, no files. Each works on a
 single value or a whole NumPy array at once. The math is in `math.md` §20.
@@ -1338,7 +1342,7 @@ def decompose_offset(dx_east, dy_north, heading_deg, right_looking=True):
 A **rotation**: turns a map offset (east, north) into (along-track, across-track) parts by
 projecting it on the two unit vectors. The length is unchanged.
 
-## 17. `src/messina/s1_geometry.py`: the scene's geometry from the SAFE zip
+## 17. `src/straitwatch/s1_geometry.py`: the scene's geometry from the SAFE zip
 
 ```python
 def load_annotation(safe_zip, pol="vv"):
@@ -1440,7 +1444,7 @@ def ais_state(track, when):
     return st
 ```
 The AIS interpolation at **this ship's own** imaging time is shared with the Doppler matcher:
-it lives in `messina.doppler_match.ais_state` (explained in §19) and is imported here under the name
+it lives in `straitwatch.doppler_match.ais_state` (explained in §19) and is imported here under the name
 `shared_ais_state`. This wrapper skips ships without a usable speed and course, since the check needs v_r.
 It also renames x, y to `ais_x`, `ais_y`: `dict.pop` removes a key and returns its value.
 (Moving the function changed none of the 289 rows of `doppler_check.csv`.)
@@ -1515,7 +1519,7 @@ The legend counts each group. Outliers that fall beyond the axis limits are clip
 silently disappears. Each figure is described in [`figures.md`](figures.md).
 Run with `python scripts/doppler_check.py` (about 4 s).
 
-## 19. `src/messina/doppler_match.py`: pairing detections with AIS, Doppler included
+## 19. `src/straitwatch/doppler_match.py`: pairing detections with AIS, Doppler included
 
 The physics and statistics are in `math.md` §21. The old matcher (§6) stays in `detect.py`
 for comparison (`--matcher radius`).
@@ -1832,7 +1836,7 @@ that leave or join the training set.
 
 | Folder | What lives there | In git? |
 |---|---|---|
-| `src/messina/` | the reusable Python package (the real logic) | yes |
+| `src/straitwatch/` | the reusable Python package (the real logic) | yes |
 | `scripts/` | small command-line entry points that call the package | yes |
 | `configs/` | settings in TOML files (areas, URLs, folders, fitted parameters) | yes |
 | `tests/` | automated tests run with `pytest` | yes |
@@ -1848,7 +1852,7 @@ from notebooks.
 ### `environment.yml` and `environment.lock.yml`
 
 ```yaml
-name: messina
+name: straitwatch
 channels:
   - conda-forge
 dependencies:
@@ -1874,15 +1878,15 @@ when it worked, so the environment can be rebuilt identically.
 
 ```toml
 [project]
-name = "messina"
+name = "straitwatch"
 requires-python = ">=3.11"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 ```
-Makes `src/messina` an installable package (the *src layout*: the code sits in `src/`, not at the top
+Makes `src/straitwatch` an installable package (the *src layout*: the code sits in `src/`, not at the top
 of the repo). `pip install -e .` installs it in **editable** mode: Python is told where the folder is
-instead of copying it, so code edits take effect at once and every script can `import messina`.
+instead of copying it, so code edits take effect at once and every script can `import straitwatch`.
 
 ### `.gitignore`
 
@@ -1948,7 +1952,7 @@ message_types = ["PositionReport", "StandardClassBPositionReport",
 [output]
 dir = "data/raw/ais"
 ```
-The live recorder's settings (§9): the Strait of Messina box, the websocket address, and which AIS
+The live recorder's settings (§9): the target strait box, the websocket address, and which AIS
 messages to ask for. Position reports give where a ship is; `ShipStaticData` (class A) and
 `StaticDataReport` (class B, small boats) give its name, type and size.
 
@@ -1985,12 +1989,211 @@ returns (0, 2 or 3) goes back to the shell through `sys.exit`.
 
 The one-off script that created the project skeleton on day one (`set -euo pipefail`, see §11, makes
 it stop at the first error). In order it:
-1. creates the folders (`src/messina`, `scripts`, `configs`, `data/raw`, `data/processed`, `tests`, `docs`…);
-2. writes `src/messina/__init__.py`, `pyproject.toml`, `.gitignore`, `.env.example` and a first `README.md` with heredocs (`cat > file <<'EOF' … EOF`);
-3. runs `pip install -e .` inside the `messina` conda environment (`conda run -n messina …`);
+1. creates the folders (`src/straitwatch`, `scripts`, `configs`, `data/raw`, `data/processed`, `tests`, `docs`…);
+2. writes `src/straitwatch/__init__.py`, `pyproject.toml`, `.gitignore`, `.env.example` and a first `README.md` with heredocs (`cat > file <<'EOF' … EOF`);
+3. runs `pip install -e .` inside the `straitwatch` conda environment (`conda run -n straitwatch …`);
 4. reads the installed torch and torchvision versions and pins them in `environment.yml` with `sed`, then exports `environment.lock.yml`;
 5. runs `git init` and makes the first commit, but only if a git name and email are set.
 
 It is kept as a record of how the project was set up. Running it again would overwrite those files
 with their first versions, so don't.
 
+
+---
+
+## 23. `src/straitwatch/s1_crop.py`: radiometric calibration (σ0)
+
+Until now every crop held `20·log10(DN)`: the raw number the satellite stores, in dB. That number
+depends on the instrument's gain, which changes across the swath (with the viewing angle) and a
+little between satellites. **Calibration** turns it into σ0, the physical backscatter
+(math.md §22). Three additions do it.
+
+```python
+def calibration_lut(safe_zip, pol="vv"):
+    with zipfile.ZipFile(safe_zip) as zf:
+        hits = [n for n in zf.namelist()
+                if "/annotation/calibration/calibration-" in n and f"-{pol.lower()}-" in n]
+        ...
+        root = ET.fromstring(zf.read(hits[0]))
+    vectors = root.findall(".//calibrationVector")
+    lines = np.array([int(v.find("line").text) for v in vectors])
+    pixels = np.array(vectors[0].find("pixel").text.split(), dtype=float)
+    A = np.array([v.find("sigmaNought").text.split() for v in vectors], dtype=float)
+    return lines.astype(float), pixels, A
+```
+- Every SAFE zip has, per polarisation, an XML file `annotation/calibration/calibration-….xml`.
+  `zf.read` reads it straight from the zip (no unpacking) and `ET.fromstring` parses the XML into a tree.
+- The file holds about 27 `calibrationVector`s, one every ~1000 image rows. Each lists the columns
+  (`pixel`: 0, 40, 80, …) and the gain `sigmaNought` at those columns. Stacked, they make a small table
+  `A[i, j]` = gain at row `lines[i]`, column `pixels[j]`.
+- `.split()` cuts the space-separated text into strings; `dtype=float` turns them into numbers.
+
+```python
+def sigma0_gain(lut, win):
+    lines, pixels, A = lut
+    interp = RegularGridInterpolator((lines, pixels), A, bounds_error=False, fill_value=None)
+    rows = np.arange(win.row_off, win.row_off + win.height, dtype=float)
+    cols = np.arange(win.col_off, win.col_off + win.width, dtype=float)
+    rr, cc = np.meshgrid(rows, cols, indexing="ij")
+    return (interp(np.stack([rr.ravel(), cc.ravel()], axis=1)).reshape(rr.shape) ** 2)
+```
+- The table only has a value every 40 columns and ~1000 rows, so we **interpolate**: for each pixel of
+  our window, `RegularGridInterpolator` blends the 4 surrounding table values (bilinear, math.md §4 in 2D).
+- `bounds_error=False, fill_value=None` lets it extrapolate a little past the last table row instead of failing.
+- `meshgrid` builds the (row, col) of every window pixel; `ravel` flattens them into a list of points;
+  `reshape` puts the answers back into image shape. We return `A²`, which is what the formula divides by.
+
+```python
+if calibrate:
+    data = data ** 2 / sigma0_gain(calibration_lut(safe_zip, pol), win)
+...
+db = 10 * np.log10(dst) if calibrate else 20 * np.log10(dst)
+```
+- `σ0 = DN² / A²` (math.md §22). We square *before* reprojecting, so the bilinear resampling averages
+  **power** (the physical quantity), not amplitude.
+- Power goes to dB with `10·log10`; amplitude used `20·log10` (math.md §2: same thing, since power = amplitude²).
+- `calibrate=False` (the default) gives exactly the old output, so detection is unchanged.
+
+## 24. `scripts/calibrate_scenes.py`: σ0 crops for every scene
+
+```python
+scenes = sorted(p.name.removesuffix("_vv_db.tif") for p in s1.glob("*_vv_db.tif"))
+for i, scene in enumerate(scenes, 1):
+    for pol in args.pols:
+        out = s1 / f"{scene}_{pol}_s0.tif"
+        if out.exists():
+            continue
+        crop_to_aoi(safe_zip, aoi, out, pol=pol, calibrate=True)
+```
+For every scene that already has a detection crop, it writes `<scene>_vv_s0.tif` and `<scene>_vh_s0.tif`.
+`crop_to_aoi` uses the same `utm_grid(aoi)`, so all three files share one 10 m grid: the `(row, col)` of a
+detection in `_vv_db.tif` is the same spot in the σ0 files, and the chips line up without redoing detection.
+Files that exist are skipped, so the script can be stopped and restarted. About 15 s per file, 25 min for 46 scenes.
+
+## 25. `src/straitwatch/chips.py` and `scripts/make_chips.py`: new chip options
+
+```python
+SEA_REF_DB = {"vv": -15.0, "vh": -25.0}
+
+def normalise_absolute(chip, pol):
+    return ((chip - SEA_REF_DB[pol]) / 10.0).astype(np.float32)
+```
+The old `normalise` subtracts each chip's **own median** (the local sea), so only *relative* brightness
+survives. `normalise_absolute` subtracts a **fixed** typical sea level instead (−15 dB for VV, −25 dB for VH),
+so a ship that reflects 10 dB more stays 10 dB brighter. That only makes sense on calibrated σ0, which is
+why `make_chips.py` refuses `--norm absolute` without `--source s0`. Dividing by 10 keeps the numbers
+around −1…+4, a comfortable range for the network (math.md §15).
+
+```python
+def measure_blob(chip, threshold_db=8.0, search=5, pixel_m=10.0):
+    bright = chip > np.median(chip) + threshold_db
+    c = chip.shape[0] // 2
+    box = np.s_[c - search:c + search + 1, c - search:c + search + 1]
+    if not bright[box].any():
+        return pixel_m, pixel_m
+    labels, _ = ndimage.label(bright, structure=np.ones((3, 3)))
+    local = np.where(bright[box], chip[box], -np.inf)
+    r, k = np.unravel_index(np.argmax(local), local.shape)
+    rows, cols = np.nonzero(labels == labels[c - search + r, c - search + k])
+    cov = np.cov(np.stack([rows, cols]).astype(float))
+    lam = np.sort(np.linalg.eigvalsh(cov))[::-1]
+    length, width = np.sqrt(12 * np.maximum(lam, 0) + 1) * pixel_m
+```
+Measures the ship's length and width in metres, straight from the image:
+1. `bright`: pixels more than 8 dB above the chip's median sea level.
+2. `np.s_[…]` is a reusable slice: the 11×11 box around the centre. If nothing there is bright, we return one pixel (10 m × 10 m).
+3. `ndimage.label` gives each connected group of bright pixels its own number (`structure=np.ones((3, 3))` counts diagonal neighbours as connected).
+4. In the centre box we find the brightest bright pixel (`argmax`; non-bright pixels are set to −∞ so they never win) and keep **its** group: that's the ship, not a neighbour.
+5. `np.cov` of the pixel rows and columns is a 2×2 matrix; its two **eigenvalues** are the spread along the
+   object's long and short axes, whatever its heading. `eigvalsh` is the version for symmetric matrices.
+6. `sqrt(12·λ + 1) × 10 m` turns a spread into a length (math.md §24).
+
+In `make_chips.py`:
+```python
+for pol in args.pols:
+    name = f"{scene}_vv_db.tif" if args.source == "db" else f"{scene}_{pol}_s0.tif"
+    layers.append(src.read(1))
+...
+cut = [cut_chip(img, r["row"], r["col"], args.size) for img in layers]
+meas.append(measure_blob(cut[0]))
+chips.append(np.stack(cut))
+```
+- `--source db` reads the old raw-dB crop; `--source s0` the calibrated ones, one per `--pols` entry.
+- Each detection is cut from every layer; `np.stack` puts them on top of each other, giving `(C, 64, 64)`:
+  C = 1 for VV only, 2 for VV + VH (like a photo with two colours instead of three).
+- If any layer has a gap (NaN) at that spot, the ship is skipped, so all experiments use the same ships.
+- `meas` (length, width) is always measured on the first layer, VV, **before** normalisation.
+- `--out` names the file, so several chip sets live side by side: `chips.npz` (original),
+  `chips_s0.npz`, `chips_s0_abs.npz`, `chips_s0_vvvh.npz`, `chips_s0_vvvh_abs.npz`.
+
+## 26. `src/straitwatch/model.py` and `scripts/train.py`: more inputs, several seeds, error bars
+
+```python
+def __init__(self, n_classes=4, in_ch=1, n_scalars=0):
+    self.features = nn.Sequential(block(in_ch, 16), ...)
+    self.class_head = nn.Linear(64 + n_scalars, n_classes)
+    self.length_head = nn.Linear(64 + n_scalars, 1)
+
+def forward(self, x, s=None):
+    z = self.dropout(self.features(x))
+    if self.n_scalars:
+        z = torch.cat([z, s], dim=1)
+    return self.class_head(z), self.length_head(z).squeeze(1)
+```
+- `in_ch`: the first convolution now takes 1 or 2 input layers. Each of its 16 filters gets a 3×3 window
+  **per layer** (math.md §23), so with VV + VH it can learn "bright in VV *and* in VH".
+- `n_scalars`: extra numbers per chip (here log length and log width). `torch.cat(…, dim=1)` glues them after
+  the 64 image numbers, so the last layers see 66 numbers. The image part still has to learn everything
+  else; the measured size is simply handed over (math.md §24).
+- Dropout is applied to the image numbers only, not to the two measurements.
+
+In `train.py`:
+```python
+S = np.log(d["meas"])
+mu, sd = S[~test].mean(0), S[~test].std(0)
+S = torch.tensor((S - mu) / sd, dtype=torch.float32)
+```
+Measured sizes are put on a log scale (like the length target, math.md §18) and **standardised**: minus the mean,
+divided by the spread, so they're around 0 ± 1 like the image numbers. The mean and spread come from the
+**training** ships only (`~test`); using the test ships would leak test information into training.
+
+```python
+for seed in args.seeds:
+    model, pred, pred_len, hist = train_one(seed, ...)
+    per_seed.append(scores_of(y_te, pred, true_len, pred_len))
+```
+`train_one` is the old training loop wrapped in a function. Each **seed** fixes the random start (initial
+weights, shuffling, augmentation). Training 5 times with seeds 0–4 shows how much a score moves just from
+luck: that's the "± seed sd".
+
+```python
+for _ in range(args.bootstrap):
+    i = rng.integers(0, len(y_te), len(y_te))
+    s = [scores_of(y_te[i], p[i], true_len[i], ln[i]) for p, ln in zip(preds, lens)]
+    for k in names:
+        boot[k].append(np.mean([x[k] for x in s]))
+...
+"ci95": [np.percentile(boot[k], 2.5), np.percentile(boot[k], 97.5)]
+```
+The **bootstrap** (math.md §25): draw 198 test ships *with replacement* (some twice, some not at all), rescore,
+repeat 2000 times. The middle 95% of those scores is the interval caused by having only 198 test ships.
+All seeds are rescored on the same draw, so the interval is for the seed-average.
+
+Everything is saved in `outputs/runs/<tag>/metrics.json` (per-seed scores, summary, baselines, confusion matrix
+summed over the 5 seeds) plus two figures. The confusion figure now shows **row fractions** (what share of
+each true class went where), since the 5 seeds' counts are added together.
+
+## 27. `scripts/compare_runs.py`: experiments side by side
+
+```python
+runs = [json.load(open(PROJECT_ROOT / "outputs/runs" / t / "metrics.json")) for t in args.tags]
+...
+ax.bar(x, means, ...)
+ax.errorbar(x, means, yerr=[lo, hi], fmt="none", ecolor="k", capsize=4)
+ax.scatter(..., [s[k] for s in r["per_seed"]], ...)
+ax.axhline(runs[0]["baselines"][base], ls="--", ...)
+```
+Reads the `metrics.json` of each experiment, prints one table row per run and draws one panel per score:
+the bar is the 5-seed mean, the black error bar the 95% bootstrap interval, the red dots the single seeds, and
+the dashed line the simple rule (always Cargo, chance, always the median length). `yerr=[lo, hi]` lets the bar be
+lopsided, because a bootstrap interval need not be symmetric.

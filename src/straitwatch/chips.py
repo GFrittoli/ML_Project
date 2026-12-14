@@ -58,6 +58,50 @@ def normalise(chip: np.ndarray) -> np.ndarray:
     return ((chip - np.median(chip)) / 10.0).astype(np.float32)
 
 
+# Typical open-sea backscatter, used by the "absolute" normalisation (dB).
+SEA_REF_DB = {"vv": -15.0, "vh": -25.0}
+
+
+def normalise_absolute(chip: np.ndarray, pol: str) -> np.ndarray:
+    """(sigma0 dB - typical sea dB) / 10: keeps the absolute brightness.
+
+    Unlike :func:`normalise`, a ship that is 10 dB brighter than another stays
+    10 dB brighter. Only meaningful for calibrated (sigma0) chips.
+    """
+    return ((chip - SEA_REF_DB[pol]) / 10.0).astype(np.float32)
+
+
+def measure_blob(chip: np.ndarray, threshold_db: float = 8.0, search: int = 5,
+                 pixel_m: float = 10.0) -> tuple[float, float]:
+    """Length and width (metres) of the bright object at the chip centre.
+
+    1. Pixels brighter than the chip median + threshold_db are "ship".
+    2. Keep the connected group that holds the brightest ship pixel within
+       `search` pixels of the centre.
+    3. Its spread along its long and short axes (eigenvalues of the
+       covariance of pixel positions) gives length and width: a uniform bar of
+       length L has variance L**2 / 12, so L = sqrt(12 * variance). One pixel
+       (variance 1/12 per axis) is added so a 1-pixel-wide ship is 10 m wide, not 0.
+    """
+    from scipy import ndimage
+
+    bright = chip > np.median(chip) + threshold_db
+    c = chip.shape[0] // 2
+    box = np.s_[c - search:c + search + 1, c - search:c + search + 1]
+    if not bright[box].any():
+        return pixel_m, pixel_m  # nothing bright near the centre: one pixel
+    labels, _ = ndimage.label(bright, structure=np.ones((3, 3)))
+    local = np.where(bright[box], chip[box], -np.inf)
+    r, k = np.unravel_index(np.argmax(local), local.shape)
+    rows, cols = np.nonzero(labels == labels[c - search + r, c - search + k])
+    if len(rows) < 2:
+        return pixel_m, pixel_m
+    cov = np.cov(np.stack([rows, cols]).astype(float))
+    lam = np.sort(np.linalg.eigvalsh(cov))[::-1]
+    length, width = np.sqrt(12 * np.maximum(lam, 0) + 1) * pixel_m
+    return float(length), float(width)
+
+
 def split_by_date(dates: np.ndarray, test_dates: list[str]) -> np.ndarray:
     """True where the sample belongs to the test set (whole dates are held out)."""
     return np.isin(dates, test_dates)

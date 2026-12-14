@@ -12,7 +12,7 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
-from messina.dma_ais import download_day, filter_day, load_config
+from straitwatch.dma_ais import download_day, filter_day, load_config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 

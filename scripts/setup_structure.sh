@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Sets up the Messina project skeleton. Run from anywhere; it cds to the project root.
+# Sets up the project skeleton. Run from anywhere; it cds to the project root.
 set -euo pipefail
 
 ROOT="$HOME/Desktop/ML_Project"
 cd "$ROOT"
 
 CONDA="$HOME/miniconda3/bin/conda"
-ENV_NAME="messina"
+ENV_NAME="straitwatch"
 
 echo "==> [a] Creating directories"
-mkdir -p src/messina notebooks scripts configs data/raw data/processed tests docs
+mkdir -p src/straitwatch notebooks scripts configs data/raw data/processed tests docs
 for d in notebooks configs tests docs; do
   if [ -z "$(ls -A "$d")" ]; then touch "$d/.gitkeep"; fi
 done
 
-echo "==> [b] Writing src/messina/__init__.py"
-cat > src/messina/__init__.py <<'EOF'
+echo "==> [b] Writing src/straitwatch/__init__.py"
+cat > src/straitwatch/__init__.py <<'EOF'
 __version__ = "0.1.0"
 EOF
 
@@ -26,9 +26,9 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "messina"
+name = "straitwatch"
 version = "0.1.0"
-description = "Ship detection and classification in the Strait of Messina from Sentinel-1 SAR"
+description = "Ship detection and classification in any sea strait from Sentinel-1 SAR"
 readme = "README.md"
 requires-python = ">=3.11"
 
@@ -57,9 +57,9 @@ EOF
 
 echo "==> [f] Writing README.md"
 cat > README.md <<'EOF'
-# Messina Strait Ship Detection
+# Strait Ship Detection (straitwatch)
 
-Detect and classify vessels crossing the Strait of Messina from Sentinel-1 SAR
+Detect and classify vessels crossing a sea strait from Sentinel-1 SAR
 imagery, using labels derived from AIS (Automatic Identification System) data.
 Everything (data download, preprocessing, training and inference) runs locally.
 
@@ -67,7 +67,7 @@ Everything (data download, preprocessing, training and inference) runs locally.
 
 ```bash
 conda env create -f environment.yml
-conda activate messina
+conda activate straitwatch
 pip install -e .
 ```
 EOF
@@ -78,7 +78,7 @@ cat > docs/learning-log.md <<'EOF'
 
 ## Week 1 (2026-11-25)
 
-- Set up the `messina` conda environment from `environment.yml`.
+- Set up the `straitwatch` conda environment from `environment.yml`.
 - Learned why environments and version pinning matter: the yml pointed pip at the
   CUDA 12.8 PyTorch index, but pip pulled torch 2.15 built for CUDA 13.2 instead
   (a newer build from PyPI). It happened to work with my driver, but unpinned

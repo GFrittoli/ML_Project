@@ -1,17 +1,30 @@
 #!/usr/bin/env python
-"""Train ShipNet on the chips and score it on dates it has never seen.
+"""Train ShipNet on the chips (several random seeds) and score it on dates it has never seen.
 
-Reads data/processed/chips/chips.npz (from scripts/make_chips.py).
+Reads data/processed/chips/<--chips> (from scripts/make_chips.py).
 The test set is every chip from --test-dates (whole images held out), so the
 score says how the model does on a new day, not on ships it already saw.
-Writes models/shipnet.pt, outputs/training_curves.png, outputs/test_results.png
-and prints the test scores next to two simple baselines.
+The same test dates are used for every experiment, so runs can be compared.
 
-Example:
-    python scripts/train.py --epochs 60
+Each seed is one complete training from a different random start. Training
+noise shows up as the spread between seeds; test-set noise (only ~200 test
+ships) as the bootstrap interval. Both are reported.
+
+Writes, for --tag NAME:
+    models/shipnet_NAME.pt                 weights of the seed-0 network
+    outputs/runs/NAME/metrics.json          every score, per seed and summarised
+    outputs/runs/NAME/training_curves.png   seed 0, epoch by epoch
+    outputs/runs/NAME/test_results.png      confusion (all seeds) and lengths
+
+Examples:
+    python scripts/train.py --tag baseline                                  # original input
+    python scripts/train.py --chips chips_s0.npz --tag s0                   # step 1
+    python scripts/train.py --chips chips_s0_vvvh.npz --tag s0_vvvh         # step 2
+    python scripts/train.py --chips chips_s0_vvvh.npz --scalars --tag s0_vvvh_meas  # step 3
 """
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -23,26 +36,83 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from torch import nn  # noqa: E402
 
-from messina.chips import CLASSES, split_by_date  # noqa: E402
-from messina.model import ShipNet, augment, class_weights  # noqa: E402
+from straitwatch.chips import CLASSES, split_by_date  # noqa: E402
+from straitwatch.model import ShipNet, augment, class_weights  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_TEST = ["2026-11-12", "2026-11-19", "2026-11-20"]
+# All November images: 198 ships, the test set of run 2B onwards.
+DEFAULT_TEST = ["2026-11-01", "2026-11-02", "2026-11-07", "2026-11-08", "2026-11-12",
+                "2026-11-13", "2026-11-14", "2026-11-19", "2026-11-20"]
+K = len(CLASSES)
 
 
-def evaluate(model, X, y, logL, device):
+def predict(model, X, S, device):
+    """Class probabilities and predicted length (m) for every chip."""
     model.eval()
     with torch.no_grad():
-        scores, pred_logL = model(X.to(device))
-    pred = scores.argmax(1).cpu().numpy()
-    acc = (pred == y.numpy()).mean()
-    length_err = np.abs(np.exp(pred_logL.cpu().numpy()) - np.exp(logL.numpy()))
-    return pred, np.exp(pred_logL.cpu().numpy()), acc, np.median(length_err)
+        scores, pred_logL = model(X.to(device), S.to(device))
+    return torch.softmax(scores, 1).cpu().numpy(), np.exp(pred_logL.cpu().numpy())
+
+
+def scores_of(y, pred, true_len, pred_len):
+    """The numbers we report, for one set of predictions."""
+    per_class = [(pred[y == c] == c).mean() for c in range(K) if (y == c).any()]
+    return {"accuracy": float((pred == y).mean()),
+            "balanced_accuracy": float(np.mean(per_class)),
+            "length_mae_median": float(np.median(np.abs(pred_len - true_len)))}
+
+
+def train_one(seed, Xtr, Str, ytr, Ltr, Xte, Ste, yte, Lte, args, device):
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    model = ShipNet(K, in_ch=Xtr.shape[1], n_scalars=Str.shape[1]).to(device)
+    ce = nn.CrossEntropyLoss(weight=class_weights(ytr.numpy(), K).to(device))
+    huber = nn.SmoothL1Loss()
+    opt = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=1e-4)
+    # Cosine schedule: big steps at the start, ever smaller steps at the end,
+    # so the weights settle instead of jumping around until the last epoch.
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
+    history = []
+    for epoch in range(1, args.epochs + 1):
+        model.train()
+        order = torch.randperm(len(ytr))
+        total = 0.0
+        for start in range(0, len(order), args.batch):
+            idx = order[start:start + args.batch]
+            # Rotating/mirroring the image doesn't change length or width,
+            # so the measured numbers go in unchanged.
+            scores, pred_logL = model(augment(Xtr[idx]).to(device), Str[idx].to(device))
+            loss = ce(scores, ytr[idx].to(device)) + args.length_weight * huber(
+                pred_logL, Ltr[idx].to(device))
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            total += loss.item() * len(idx)
+        sched.step()
+        p_tr, l_tr = predict(model, Xtr, Str, device)
+        p_te, l_te = predict(model, Xte, Ste, device)
+        tr = scores_of(ytr.numpy(), p_tr.argmax(1), np.exp(Ltr.numpy()), l_tr)
+        te = scores_of(yte.numpy(), p_te.argmax(1), np.exp(Lte.numpy()), l_te)
+        history.append((total / len(ytr), tr["accuracy"], te["accuracy"],
+                        tr["length_mae_median"], te["length_mae_median"]))
+        if epoch % 10 == 0 or epoch == 1:
+            print(f"  seed {seed} epoch {epoch:3d}  loss {total / len(ytr):.3f}  "
+                  f"acc train {tr['accuracy']:.0%} test {te['accuracy']:.0%}  "
+                  f"length err train {tr['length_mae_median']:.0f} m "
+                  f"test {te['length_mae_median']:.0f} m", flush=True)
+    p_te, l_te = predict(model, Xte, Ste, device)
+    return model, p_te.argmax(1), l_te, np.array(history)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--chips", default="chips.npz", help="file in data/processed/chips/")
+    parser.add_argument("--tag", required=True, help="name of this experiment (output folder)")
+    parser.add_argument("--channels", type=int, nargs="*", default=None,
+                        help="which image layers to use (default: all in the file)")
+    parser.add_argument("--scalars", action="store_true",
+                        help="also give the network the measured log length and log width")
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--lr", type=float, default=3e-4,
@@ -53,118 +123,143 @@ def main() -> int:
     parser.add_argument("--drop-dates", nargs="*", default=[],
                         help="dates left out completely (use the real test dates here "
                              "while tuning on validation dates passed as --test-dates)")
-    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
+    parser.add_argument("--bootstrap", type=int, default=2000)
     args = parser.parse_args()
-    torch.manual_seed(args.seed)
-    np.random.seed(args.seed)
 
-    d = dict(np.load(PROJECT_ROOT / "data/processed/chips/chips.npz"))
+    d = dict(np.load(PROJECT_ROOT / "data/processed/chips" / args.chips))
     keep = ~np.isin(d["date"], args.drop_dates)
-    d = {k: v[keep] for k, v in d.items()}
+    d = {k: (v[keep] if v.ndim and len(v) == len(keep) else v) for k, v in d.items()}
+    X = d["X"] if d["X"].ndim == 4 else d["X"][:, None]       # (N, C, 64, 64)
+    if args.channels is not None:
+        X = X[:, args.channels]
     test = split_by_date(d["date"], args.test_dates)
-    X = torch.tensor(d["X"]).unsqueeze(1)            # (N, 1, 64, 64): 1 channel
+    X = torch.tensor(X)
     y = torch.tensor(d["cls"], dtype=torch.long)
     logL = torch.tensor(np.log(d["length"]), dtype=torch.float32)
-    Xtr, ytr, Ltr = X[~test], y[~test], logL[~test]
-    Xte, yte, Lte = X[test], y[test], logL[test]
+    if args.scalars:
+        # log metres, then standardised with the TRAINING mean and spread only
+        # (using test numbers here would leak information from the test set).
+        S = np.log(d["meas"])
+        mu, sd = S[~test].mean(0), S[~test].std(0)
+        S = torch.tensor((S - mu) / sd, dtype=torch.float32)
+    else:
+        S = torch.zeros(len(y), 0)
+    Xtr, Str, ytr, Ltr = X[~test], S[~test], y[~test], logL[~test]
+    Xte, Ste, yte, Lte = X[test], S[test], y[test], logL[test]
+    print(f"[{args.tag}] chips {args.chips}, layers {X.shape[1]}, scalars {S.shape[1]}")
     print(f"train {len(ytr)} chips ({len(set(d['date'][~test]))} dates), "
-          f"test {len(yte)} chips (dates {', '.join(args.test_dates)})")
-
+          f"test {len(yte)} chips ({len(set(d['date'][test]))} dates)")
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"device: {device}")
-    model = ShipNet(len(CLASSES)).to(device)
-    print(f"parameters to learn: {sum(p.numel() for p in model.parameters()):,}")
-    ce = nn.CrossEntropyLoss(weight=class_weights(ytr.numpy(), len(CLASSES)).to(device))
-    huber = nn.SmoothL1Loss()
-    opt = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=1e-4)
-    # Cosine schedule: big steps at the start, ever smaller steps at the end,
-    # so the weights settle instead of jumping around until the last epoch.
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
 
-    history = []
-    for epoch in range(1, args.epochs + 1):
-        model.train()
-        order = torch.randperm(len(ytr))
-        total = 0.0
-        for start in range(0, len(order), args.batch):
-            idx = order[start:start + args.batch]
-            xb = augment(Xtr[idx]).to(device)
-            scores, pred_logL = model(xb)
-            loss = ce(scores, ytr[idx].to(device)) + args.length_weight * huber(
-                pred_logL, Ltr[idx].to(device))
-            opt.zero_grad()
-            loss.backward()
-            opt.step()
-            total += loss.item() * len(idx)
-        sched.step()
-        _, _, tr_acc, tr_err = evaluate(model, Xtr, ytr, Ltr, device)
-        _, _, te_acc, te_err = evaluate(model, Xte, yte, Lte, device)
-        history.append((total / len(ytr), tr_acc, te_acc, tr_err, te_err))
-        if epoch % 5 == 0 or epoch == 1:
-            print(f"epoch {epoch:3d}  loss {total / len(ytr):.3f}  "
-                  f"class acc train {tr_acc:.0%} test {te_acc:.0%}  "
-                  f"length err (median) train {tr_err:.0f} m test {te_err:.0f} m")
+    y_te, true_len = yte.numpy(), np.exp(Lte.numpy())
+    preds, lens, per_seed, hist0 = [], [], [], None
+    for seed in args.seeds:
+        model, pred, pred_len, hist = train_one(seed, Xtr, Str, ytr, Ltr, Xte, Ste, yte, Lte,
+                                                args, device)
+        preds.append(pred)
+        lens.append(pred_len)
+        per_seed.append(scores_of(y_te, pred, true_len, pred_len))
+        print(f"  seed {seed}: " + ", ".join(f"{k} {v:.3f}" for k, v in per_seed[-1].items()))
+        if hist0 is None:
+            hist0 = hist
+            (PROJECT_ROOT / "models").mkdir(exist_ok=True)
+            torch.save(model.state_dict(), PROJECT_ROOT / f"models/shipnet_{args.tag}.pt")
 
-    (PROJECT_ROOT / "models").mkdir(exist_ok=True)
-    torch.save(model.state_dict(), PROJECT_ROOT / "models/shipnet.pt")
+    # Baselines (need no learning).
+    majority = int(np.bincount(ytr.numpy()).argmax())
+    baselines = {
+        "always_majority_accuracy": float((y_te == majority).mean()),
+        "chance_balanced_accuracy": 1.0 / K,
+        "always_median_length_mae": float(np.median(np.abs(np.median(np.exp(Ltr.numpy()))
+                                                           - true_len))),
+    }
 
-    # Final scores and baselines on the test dates.
-    pred, pred_len, acc, err = evaluate(model, Xte, yte, Lte, device)
-    true_len = np.exp(Lte.numpy())
-    majority = np.bincount(ytr.numpy()).argmax()
-    base_acc = (yte.numpy() == majority).mean()
-    base_err = np.median(np.abs(np.median(np.exp(Ltr.numpy())) - true_len))
-    px_len = d["length_px"][test] * 10.0
-    px_err = np.median(np.abs(px_len - true_len))
-    balanced = np.mean([(pred[yte.numpy() == c] == c).mean()
-                        for c in range(len(CLASSES)) if (yte.numpy() == c).any()])
-    print("\nTEST (dates never seen in training)")
-    print(f"  class accuracy           {acc:.0%}   (always '{CLASSES[majority]}': {base_acc:.0%})")
-    print(f"  balanced accuracy        {balanced:.0%}   (mean of per-class accuracies; chance 25%)")
-    print(f"  length error (median)    {err:.0f} m   (always the median length: {base_err:.0f} m,"
-          f" bright-pixel size x 10 m: {px_err:.0f} m)")
-    conf = np.zeros((len(CLASSES), len(CLASSES)), int)
-    for t, p in zip(yte.numpy(), pred):
-        conf[t, p] += 1
-    print("  confusion (rows = true, columns = predicted):")
+    # Bootstrap over test ships: resample the 198 ships with replacement, rescore
+    # every seed on the same resample, average over seeds. The 2.5% and 97.5%
+    # points of those averages give a 95% interval for the test-set noise.
+    rng = np.random.default_rng(0)
+    names = list(per_seed[0])
+    boot = {k: [] for k in names}
+    for _ in range(args.bootstrap):
+        i = rng.integers(0, len(y_te), len(y_te))
+        s = [scores_of(y_te[i], p[i], true_len[i], ln[i]) for p, ln in zip(preds, lens)]
+        for k in names:
+            boot[k].append(np.mean([x[k] for x in s]))
+    summary = {k: {"mean": float(np.mean([s[k] for s in per_seed])),
+                   "seed_sd": float(np.std([s[k] for s in per_seed], ddof=1))
+                   if len(per_seed) > 1 else 0.0,
+                   "ci95": [float(np.percentile(boot[k], 2.5)),
+                            float(np.percentile(boot[k], 97.5))]} for k in names}
+    conf = np.zeros((K, K), int)
+    for p in preds:
+        for t, q in zip(y_te, p):
+            conf[t, q] += 1
+
+    out = PROJECT_ROOT / "outputs/runs" / args.tag
+    out.mkdir(parents=True, exist_ok=True)
+    json.dump({"tag": args.tag, "chips": args.chips, "layers": int(X.shape[1]),
+               "scalars": int(S.shape[1]), "n_train": int(len(ytr)), "n_test": int(len(yte)),
+               "test_dates": args.test_dates, "seeds": args.seeds, "epochs": args.epochs,
+               "lr": args.lr, "per_seed": per_seed, "summary": summary,
+               "baselines": baselines, "majority_class": CLASSES[majority],
+               "confusion_all_seeds": conf.tolist(), "classes": CLASSES},
+              open(out / "metrics.json", "w"), indent=1)
+
+    print(f"\nTEST [{args.tag}] ({len(y_te)} ships, {len(args.seeds)} seeds; "
+          "mean ± seed sd [95% bootstrap interval])")
+    fmt = {"accuracy": "{:.1%}", "balanced_accuracy": "{:.1%}", "length_mae_median": "{:.1f} m"}
+    for k in names:
+        s = summary[k]
+        print(f"  {k:20s} {fmt[k].format(s['mean'])} ± {fmt[k].format(s['seed_sd'])} "
+              f"[{fmt[k].format(s['ci95'][0])}, {fmt[k].format(s['ci95'][1])}]")
+    print(f"  always '{CLASSES[majority]}' accuracy {baselines['always_majority_accuracy']:.1%}, "
+          f"chance balanced accuracy {1 / K:.0%}, always-median length error "
+          f"{baselines['always_median_length_mae']:.1f} m")
+    print("  confusion summed over seeds (rows = true, columns = predicted):")
     print("            " + " ".join(f"{c[:6]:>7s}" for c in CLASSES))
     for c, row in zip(CLASSES, conf):
         print(f"  {c:9s} " + " ".join(f"{v:7d}" for v in row))
 
-    h = np.array(history)
+    h = hist0
     fig, ax = plt.subplots(1, 3, figsize=(14, 4.4), layout="constrained")
-    fig.suptitle("Training curves (one point per epoch = one pass over the training chips)")
+    fig.suptitle(f"[{args.tag}] training curves, seed {args.seeds[0]} "
+                 "(one point per epoch = one pass over the training chips)")
     ax[0].plot(h[:, 0]); ax[0].set_title("training loss"); ax[0].set_xlabel("epoch")
     ax[0].set_ylabel("cross-entropy + w × Huber(log length) (no unit)")
-    ax[1].set_ylabel("fraction of chips with the right class")
-    ax[2].set_ylabel("median |predicted − AIS length| (m)")
     ax[1].plot(h[:, 1], label="train"); ax[1].plot(h[:, 2], label="test")
-    ax[1].axhline(base_acc, ls="--", c="gray", label="always majority")
+    ax[1].axhline(baselines["always_majority_accuracy"], ls="--", c="gray",
+                  label=f"always {CLASSES[majority]}")
     ax[1].set_title("class accuracy"); ax[1].legend(); ax[1].set_xlabel("epoch")
+    ax[1].set_ylabel("fraction of chips with the right class")
     ax[2].plot(h[:, 3], label="train"); ax[2].plot(h[:, 4], label="test")
-    ax[2].axhline(base_err, ls="--", c="gray", label="always median")
-    ax[2].set_title("median length error (m)"); ax[2].legend(); ax[2].set_xlabel("epoch")
-    fig.savefig(PROJECT_ROOT / "outputs/training_curves.png", dpi=110, bbox_inches="tight")
+    ax[2].axhline(baselines["always_median_length_mae"], ls="--", c="gray", label="always median")
+    ax[2].set_title("median length error"); ax[2].legend(); ax[2].set_xlabel("epoch")
+    ax[2].set_ylabel("median |predicted − AIS length| (m)")
+    fig.savefig(out / "training_curves.png", dpi=110, bbox_inches="tight")
 
     fig, ax = plt.subplots(1, 2, figsize=(12, 4.8), layout="constrained")
-    fig.suptitle(f"Results on the held-out test dates ({len(true_len)} chips)")
-    im = ax[0].imshow(conf, cmap="Blues")
-    ax[0].set_xticks(range(len(CLASSES)), CLASSES); ax[0].set_yticks(range(len(CLASSES)), CLASSES)
+    fig.suptitle(f"[{args.tag}] results on the held-out test dates "
+                 f"({len(y_te)} ships × {len(args.seeds)} seeds)")
+    rowfrac = conf / conf.sum(1, keepdims=True)
+    im = ax[0].imshow(rowfrac, cmap="Blues", vmin=0, vmax=1)
+    ax[0].set_xticks(range(K), CLASSES); ax[0].set_yticks(range(K), CLASSES)
     ax[0].set_xlabel("predicted"); ax[0].set_ylabel("true (AIS)")
-    for i in range(len(CLASSES)):
-        for j in range(len(CLASSES)):
-            ax[0].text(j, i, conf[i, j], ha="center", va="center")
-    ax[0].set_title(f"test class confusion (accuracy {acc:.0%})")
-    fig.colorbar(im, ax=ax[0], fraction=0.046, label="number of test chips")
-    ax[1].scatter(true_len, pred_len, s=15, label="test chip")
-    lim = [0, max(true_len.max(), pred_len.max()) * 1.05]
+    for i in range(K):
+        for j in range(K):
+            ax[0].text(j, i, f"{rowfrac[i, j]:.0%}", ha="center", va="center",
+                       color="white" if rowfrac[i, j] > 0.6 else "black")
+    ax[0].set_title(f"confusion, share of each true class "
+                    f"(balanced acc {summary['balanced_accuracy']['mean']:.0%})")
+    fig.colorbar(im, ax=ax[0], fraction=0.046, label="fraction of the true class's test ships")
+    ax[1].scatter(true_len, lens[0], s=15, label=f"test ship (seed {args.seeds[0]})")
+    lim = [0, max(true_len.max(), lens[0].max()) * 1.05]
     ax[1].plot(lim, lim, "k--", lw=1, label="perfect prediction (1:1)")
-    ax[1].legend(loc="upper left")
-    ax[1].set_xlim(lim); ax[1].set_ylim(lim)
+    ax[1].legend(loc="upper left"); ax[1].set_xlim(lim); ax[1].set_ylim(lim)
     ax[1].set_xlabel("AIS length (m)"); ax[1].set_ylabel("predicted length (m)")
-    ax[1].set_title(f"test length (median error {err:.0f} m)")
-    fig.savefig(PROJECT_ROOT / "outputs/test_results.png", dpi=110, bbox_inches="tight")
-    print("\nSaved models/shipnet.pt, outputs/training_curves.png, outputs/test_results.png")
+    ax[1].set_title(f"length (median error {summary['length_mae_median']['mean']:.0f} m)")
+    fig.savefig(out / "test_results.png", dpi=110, bbox_inches="tight")
+    print(f"\nSaved models/shipnet_{args.tag}.pt and {out.relative_to(PROJECT_ROOT)}/")
     return 0
 
 

@@ -8,7 +8,7 @@ Example:
 Writes data/processed/detections/<scene>.csv and outputs/<scene>_detections.png
 
 Pairing with AIS (--matcher):
-    doppler (default)  Doppler-aware matcher (src/messina/doppler_match.py): each
+    doppler (default)  Doppler-aware matcher (src/straitwatch/doppler_match.py): each
                        AIS position is moved by its predicted along-track shift
                        and pairs are gated by a Mahalanobis distance. Also reads
                        the SAFE zip's annotation (geometry), the day's AIS file
@@ -30,12 +30,12 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import rasterio  # noqa: E402
 
-from messina.detect import (  # noqa: E402
+from straitwatch.detect import (  # noqa: E402
     cfar, db_to_linear, group_detections, match_ais, sea_mask, unmatched_ais,
 )
-from messina.dma_ais import load_config  # noqa: E402
-from messina.doppler_match import MatchParams, match_ais_doppler, ship_states  # noqa: E402
-from messina.s1_geometry import SceneGeometry  # noqa: E402
+from straitwatch.dma_ais import load_config  # noqa: E402
+from straitwatch.doppler_match import MatchParams, match_ais_doppler, ship_states  # noqa: E402
+from straitwatch.s1_geometry import SceneGeometry  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 log = logging.getLogger("detect_ships")

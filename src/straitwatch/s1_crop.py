@@ -12,14 +12,20 @@ grid. Instead it carries **GCPs** (ground control points): a grid of
 
 Values are the raw digital numbers (DN). For looking at ships we convert to
 decibels, ``20 * log10(DN)``, which compresses the huge brightness range of
-radar (calm sea is dark, steel hulls are extremely bright). Proper radiometric
-calibration (sigma0) can come later.
+radar (calm sea is dark, steel hulls are extremely bright).
+
+``crop_to_aoi(..., calibrate=True)`` instead writes **sigma0** (the radar
+cross-section per square metre of ground, in dB): the physical quantity, comparable
+across the swath, between dates and between satellites. It uses the calibration
+look-up table shipped inside every SAFE product: ``sigma0 = DN**2 / A**2``,
+where ``A`` varies smoothly across the image.
 """
 
 from __future__ import annotations
 
 import logging
 import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
@@ -30,8 +36,9 @@ from rasterio.crs import CRS
 from rasterio.transform import GCPTransformer, from_origin
 from rasterio.warp import Resampling, reproject
 from rasterio.windows import Window
+from scipy.interpolate import RegularGridInterpolator
 
-log = logging.getLogger("messina.s1_crop")
+log = logging.getLogger("straitwatch.s1_crop")
 
 UTM33N = CRS.from_epsg(32633)  # covers 12-18 E; fine for the Oresund (~12.5 E)
 
@@ -46,6 +53,35 @@ def measurement_path(safe_zip: str | Path, pol: str = "vv") -> str:
     if len(hits) != 1:
         raise FileNotFoundError(f"expected one {pol} measurement in {safe_zip}, got {hits}")
     return f"/vsizip/{Path(safe_zip).resolve()}/{hits[0]}"
+
+
+def calibration_lut(safe_zip: str | Path, pol: str = "vv"):
+    """Read the sigma0 calibration table of one polarisation from the SAFE zip.
+
+    Returns (lines, pixels, A): the table gives A[i, j] at image row lines[i] and
+    column pixels[j]; in between we interpolate. sigma0 = DN**2 / A**2.
+    """
+    with zipfile.ZipFile(safe_zip) as zf:
+        hits = [n for n in zf.namelist()
+                if "/annotation/calibration/calibration-" in n and f"-{pol.lower()}-" in n]
+        if len(hits) != 1:
+            raise FileNotFoundError(f"expected one {pol} calibration file in {safe_zip}, got {hits}")
+        root = ET.fromstring(zf.read(hits[0]))
+    vectors = root.findall(".//calibrationVector")
+    lines = np.array([int(v.find("line").text) for v in vectors])
+    pixels = np.array(vectors[0].find("pixel").text.split(), dtype=float)
+    A = np.array([v.find("sigmaNought").text.split() for v in vectors], dtype=float)
+    return lines.astype(float), pixels, A
+
+
+def sigma0_gain(lut, win: Window) -> np.ndarray:
+    """A**2 on every pixel of the window (bilinear interpolation of the table)."""
+    lines, pixels, A = lut
+    interp = RegularGridInterpolator((lines, pixels), A, bounds_error=False, fill_value=None)
+    rows = np.arange(win.row_off, win.row_off + win.height, dtype=float)
+    cols = np.arange(win.col_off, win.col_off + win.width, dtype=float)
+    rr, cc = np.meshgrid(rows, cols, indexing="ij")
+    return (interp(np.stack([rr.ravel(), cc.ravel()], axis=1)).reshape(rr.shape) ** 2).astype("float32")
 
 
 def aoi_window(gcps: list[GroundControlPoint], aoi: dict[str, float], shape: tuple[int, int],
@@ -75,8 +111,12 @@ def utm_grid(aoi: dict[str, float], res: float = 10.0):
 
 
 def crop_to_aoi(safe_zip: str | Path, aoi: dict[str, float], out_path: str | Path,
-                pol: str = "vv", res: float = 10.0) -> Path:
-    """Write a UTM GeoTIFF (float32 dB) of the AOI from one GRD scene."""
+                pol: str = "vv", res: float = 10.0, calibrate: bool = False) -> Path:
+    """Write a UTM GeoTIFF (float32 dB) of the AOI from one GRD scene.
+
+    calibrate=False: 20*log10(DN), the raw amplitude in dB (what detection uses).
+    calibrate=True:  10*log10(sigma0), the calibrated backscatter in dB.
+    """
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with rasterio.open(measurement_path(safe_zip, pol)) as src:
@@ -95,13 +135,17 @@ def crop_to_aoi(safe_zip: str | Path, aoi: dict[str, float], out_path: str | Pat
     transform, width, height = utm_grid(aoi, res)
     dst = np.full((height, width), np.nan, dtype="float32")
     data[data == 0] = np.nan  # 0 = no data (outside the swath)
+    if calibrate:
+        # Intensity, not amplitude: DN**2 / A**2. Reprojection then averages
+        # power (the physical quantity) rather than amplitudes.
+        data = data ** 2 / sigma0_gain(calibration_lut(safe_zip, pol), win)
     reproject(
         source=data, destination=dst, gcps=shifted, src_crs=gcp_crs,
         dst_transform=transform, dst_crs=UTM33N, resampling=Resampling.bilinear,
         src_nodata=np.nan, dst_nodata=np.nan,
     )
     with np.errstate(divide="ignore", invalid="ignore"):
-        db = 20 * np.log10(dst)
+        db = 10 * np.log10(dst) if calibrate else 20 * np.log10(dst)
     with rasterio.open(
         out_path, "w", driver="GTiff", width=width, height=height, count=1,
         dtype="float32", crs=UTM33N, transform=transform, nodata=np.nan,

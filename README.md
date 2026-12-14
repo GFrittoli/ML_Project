@@ -1,6 +1,6 @@
-# Messina Strait Ship Detection
+# Strait Ship Detection (straitwatch)
 
-Detect and classify vessels crossing the Strait of Messina from Sentinel-1 SAR
+Detect and classify vessels crossing a sea strait from Sentinel-1 SAR
 imagery, using labels derived from AIS (Automatic Identification System) data.
 Everything (data download, preprocessing, training and inference) runs locally.
 
@@ -8,6 +8,6 @@ Everything (data download, preprocessing, training and inference) runs locally.
 
 ```bash
 conda env create -f environment.yml
-conda activate messina
+conda activate straitwatch
 pip install -e .
 ```

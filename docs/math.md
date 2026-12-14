@@ -398,7 +398,7 @@ The total loss is $L_{class} + \lambda\, h$, with λ = `--length-weight` = 1.
 random split, the test set would contain ferries the network already saw in
 training, and the score would measure memory, not skill. Holding out whole
 dates (11-12, 11-19, 11-20 → 65 chips) asks the real question: *how well does it
-do on a day it has never seen?* That's the situation in Messina.
+do on a day it has never seen?* That's the situation when the model is used on a new strait.
 
 **Why a separate validation set.** Every choice made by looking at test scores
 (learning rate, number of epochs…) leaks a little of the test set into the model.
@@ -749,4 +749,90 @@ What it got wrong was **which blob**: all 8 re-pairings are the same ship split 
 apart (bright hull and a fainter fragment: sidelobe, superstructure or wake). The old matcher took the blob nearest
 the AIS point. The new one takes the blob at the predicted shift, which in 7 of 8 cases is the bigger one
 (e.g. 146 vs 9 pixels). So the chips get centred on the hull. Of the 14 dropped pairs, 7 are §20's outliers and 9 are moored boats flagged "static" (3 are both);
-the last one is a passenger ship whose detection was 140 m off its prediction. Crowded straits like Messina, with more ships close together, are where wrong-ship pairs should start to appear.
+the last one is a passenger ship whose detection was 140 m off its prediction. Crowded straits, with more ships close together, are where wrong-ship pairs should start to appear.
+
+---
+
+## 22. Radiometric calibration: from DN to σ0
+
+The satellite stores each pixel as a **digital number** (DN), an amplitude. How bright a DN is depends on
+the target *and* on the instrument: the antenna gain changes across the 250 km swath (ships near the
+swath edge look dimmer), and two satellites (S1C, S1D) are not exactly alike. The product ships a
+look-up table A (one value every 40 columns and ~1000 rows) that undoes this:
+
+$$\sigma^0 = \frac{DN^2}{A^2}, \qquad \sigma^0_{dB} = 10\log_{10}\sigma^0 = 20\log_{10}DN - 20\log_{10}A$$
+
+σ0 ("sigma-nought") is the radar cross-section per square metre of ground: a physical number that means
+the same at any point of any image. Typical values here: calm sea in VV about −16 dB, in VH about −28 dB;
+a big ship's brightest pixel about 0 to +20 dB.
+
+**Worked numbers.** DN = 400, A = 500: σ0 = 160000 / 250000 = 0.64, i.e. −1.9 dB. The old input
+was 20·log10(400) = 52.0 dB. The difference, 20·log10(500) = 54.0 dB, is the gain we remove.
+
+**Why it might change little.** Across one 640 m chip, A barely changes (it varies over kilometres).
+So `20·log10 A` is almost a constant per chip, and subtracting the chip median (§15) removes it anyway.
+Calibration only adds information if we **keep the absolute level**: then a ship 10 dB brighter than
+another really reads as 10 dB brighter, wherever it sits. That's the `--norm absolute` option:
+(σ0_dB − typical sea dB) / 10.
+
+## 23. Two polarisations as two input layers
+
+Sentinel-1 sends vertically polarised pulses and records two echoes at once: **VV** (received vertical)
+and **VH** (received horizontal). Smooth sea mostly returns VV; VH needs the wave to be "twisted", which
+happens on rough, multi-bounce structures such as ship superstructure, cranes and containers. So the
+VH/VV ratio carries information about *what kind* of structure is reflecting.
+
+For the network, the chip becomes a stack of 2 images, shape (2, 64, 64). A first-layer filter then has
+2 × 3 × 3 = 18 weights instead of 9:
+
+$$\text{out}(r,c) = b + \sum_{\text{layer}=1}^{2} \sum_{i,j=-1}^{1} w_{\text{layer},i,j}\, x_{\text{layer}}(r+i, c+j)$$
+
+It can learn "bright in VV *and* bright in VH" (positive weights on both) or "bright in VV but not VH"
+(opposite signs). The rest of the network is unchanged; the total grows by 16 × 9 = 144 weights.
+
+## 24. Measuring a ship's length and width from the blob, and joining numbers to the network
+
+**Length from spread.** Take the bright pixels of the ship. Their positions have a 2×2 covariance matrix;
+its eigenvalues λ1 ≥ λ2 are the variances along the object's long and short axes, whatever its heading.
+For a uniform bar of length L, positions are spread evenly over [−L/2, L/2], with variance
+
+$$\operatorname{Var} = \frac{1}{L}\int_{-L/2}^{L/2} x^2\,dx = \frac{L^2}{12} \quad\Rightarrow\quad L = \sqrt{12\,\lambda_1}$$
+
+Pixels are 10 m squares, not points. A row of n pixels has variance (n² − 1)/12 in pixel units, so
+we add 1 inside the root: L = 10 m × √(12 λ1 + 1). Check: 20 pixels in a row → λ1 = 399/12 →
+√(399 + 1) = 20 → 200 m. A single pixel (λ = 0) → 10 m. Same for the width with λ2.
+
+On the training ships, log(measured length) correlates with log(AIS length) at r = 0.85
+(the detector's old "bright-pixel size" gave 0.80). It overestimates width, because the radar
+smears bright targets (sidelobes, the moving-ship blur), but it's consistent, and the network can learn the correction.
+
+**Standardising.** The two numbers enter as z = (log m − mean) / sd, with mean and sd from the training
+ships only. Then they're on the same 0 ± 1 scale as the image features, and no single input dominates the first steps of training.
+
+**Joining.** The convolutions turn the chip into 64 numbers f1…f64. We append z_length, z_width and the
+final layer computes, for each class k,
+
+$$\text{score}_k = b_k + \sum_{i=1}^{64} w_{k,i}\,f_i + v_{k,1}\,z_\text{length} + v_{k,2}\,z_\text{width}$$
+
+So "longer → more likely Tanker or Cargo" becomes a single weight v the network can learn directly,
+instead of having to work out length from pixel patterns.
+
+## 25. Error bars: seeds and the bootstrap
+
+Two different things make a score uncertain.
+
+**Training noise (seeds).** The same data and code give a slightly different network every time,
+because the starting weights, the shuffling and the augmentation are random. We train 5 times (seeds
+0–4) and report the mean and the standard deviation across seeds,
+$s = \sqrt{\tfrac{1}{n-1}\sum (x_i - \bar x)^2}$.
+
+**Test-set noise (bootstrap).** With only 198 test ships, a different set of 198 ships would give a
+different score. We can't get new November images, so we *imitate* new test sets: draw 198 ships from
+the 198 **with replacement**, compute the score, repeat 2000 times. The 2.5th and 97.5th percentiles of
+those 2000 scores are a 95% interval. For accuracy this agrees with the formula in §19:
+√(0.5 · 0.5 / 198) ≈ 3.6%, so ± 7 points at 95%. The bootstrap also works for scores without a formula,
+like balanced accuracy or the median length error.
+
+**Reading a comparison.** Two runs use the *same* 198 ships, so their difference is less noisy than
+each interval suggests (the shared ships cancel). Still, a difference smaller than about one seed sd is
+not evidence of anything.

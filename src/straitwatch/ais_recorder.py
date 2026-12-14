@@ -1,4 +1,4 @@
-"""Record raw AIS messages for the Strait of Messina from aisstream.io.
+"""Record raw AIS messages for the target strait (configs/ais.toml) from aisstream.io.
 
 Every message received from the websocket is stored verbatim (plus a
 ``received_utc`` timestamp) as one JSON line in a daily file
@@ -22,7 +22,7 @@ from typing import IO, Any
 import websockets
 from dotenv import load_dotenv
 
-log = logging.getLogger("messina.ais_recorder")
+log = logging.getLogger("straitwatch.ais_recorder")
 
 STATUS_INTERVAL_S = 60.0
 BACKOFF_START_S = 1.0

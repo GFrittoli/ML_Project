@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-log = logging.getLogger("messina.s1_download")
+log = logging.getLogger("straitwatch.s1_download")
 
 TOKEN_URL = (
     "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/"

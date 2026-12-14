@@ -30,7 +30,7 @@ from scipy.stats import chi2
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from messina.doppler_match import MatchParams, fit_noise_model  # noqa: E402
+from straitwatch.doppler_match import MatchParams, fit_noise_model  # noqa: E402
 
 TABLE = PROJECT_ROOT / "data/processed/doppler_check.csv"
 CONFIG = PROJECT_ROOT / "configs/doppler_match.toml"
@@ -72,7 +72,7 @@ def main() -> int:
     out = replace(fit, apply_lag=False,
                   **{k: round(float(getattr(fit, k)), 3) for k in REPORT})
     out.to_toml(CONFIG, header=(
-        "Doppler-aware AIS matcher (src/messina/doppler_match.py), see docs/math.md §21.\n"
+        "Doppler-aware AIS matcher (src/straitwatch/doppler_match.py), see docs/math.md §21.\n"
         "Written by scripts/calibrate_matcher.py from data/processed/doppler_check.csv:\n"
         f"maximum-likelihood fit on {len(pairs)} correct pairs, 11 images.\n"
         f"Mean AIS lag {fit.lag_s:.2f} s (95% CI {lo[2]:.2f}-{hi[2]:.2f}), "

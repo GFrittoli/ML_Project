@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from messina.ais_match import positions_at
+from straitwatch.ais_match import positions_at
 
 T = pd.Timestamp("2026-11-20 05:23:50", tz="UTC")
 

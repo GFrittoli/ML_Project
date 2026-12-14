@@ -2,7 +2,7 @@ from urllib.parse import parse_qs
 
 import pytest
 
-from messina.s1_download import (
+from straitwatch.s1_download import (
     MissingCredentialsError,
     credentials_from_env,
     token_request,

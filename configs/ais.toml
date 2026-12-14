@@ -1,7 +1,7 @@
 # AIS recorder configuration (aisstream.io)
 
 [aoi]
-# Strait of Messina bounding box (WGS84 degrees)
+# Target strait bounding box (WGS84 degrees); set it to the strait you want to watch
 lat_min = 37.80
 lat_max = 38.40
 lon_min = 15.30

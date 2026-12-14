@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from messina.ais_recorder import build_subscription, daily_path, load_config
+from straitwatch.ais_recorder import build_subscription, daily_path, load_config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CONFIG = PROJECT_ROOT / "configs" / "ais.toml"

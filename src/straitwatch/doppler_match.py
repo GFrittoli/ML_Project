@@ -1,9 +1,9 @@
 """Pair detections with AIS ships, allowing for the Doppler azimuth shift.
 
-The old matcher (:func:`messina.detect.match_ais`) pairs each detection with
+The old matcher (:func:`straitwatch.detect.match_ais`) pairs each detection with
 the nearest AIS ship within 1 km. But a ship moving toward or away from the
 radar is drawn up to ~500 m along the track from where it really is (see
-:mod:`messina.doppler`), so a fast ship can be closer to *another* ship's AIS
+:mod:`straitwatch.doppler`), so a fast ship can be closer to *another* ship's AIS
 position than to its own, and get the wrong label.
 
 This matcher instead, for every AIS ship:
@@ -37,7 +37,7 @@ from pyproj import Geod, Transformer
 from scipy.optimize import linear_sum_assignment
 from scipy.stats import chi2
 
-from messina.doppler import KNOT, azimuth_unit, range_unit
+from straitwatch.doppler import KNOT, azimuth_unit, range_unit
 
 GEOD = Geod(ellps="WGS84")
 SOG_NOT_AVAILABLE = 102.2   # AIS sends 102.3 kn for "no speed"
@@ -157,7 +157,7 @@ def ship_states(ships: pd.DataFrame, ais: pd.DataFrame, geom,
         ships: AIS ships at the scene's middle time (a labels CSV): mmsi, x, y,
             ship_type, length, sog.
         ais: That day's AIS reports (timestamp, mmsi, lat, lon, sog, cog).
-        geom: :class:`messina.s1_geometry.SceneGeometry` of the scene.
+        geom: :class:`straitwatch.s1_geometry.SceneGeometry` of the scene.
 
     The imaging time depends on where the ship is, and where it is depends on
     the time, so: look up the time at the mid-scene position, re-interpolate

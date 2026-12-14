@@ -1,6 +1,6 @@
 """Find ships in a Sentinel-1 image and pair them with AIS.
 
-Input is the AOI GeoTIFF written by :mod:`messina.s1_crop` (VV in dB on a
+Input is the AOI GeoTIFF written by :mod:`straitwatch.s1_crop` (VV in dB on a
 regular 10 m grid). Steps:
 
 1. :func:`sea_mask` - separate sea from land using the fact that open sea is

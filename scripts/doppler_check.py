@@ -34,12 +34,12 @@ from scipy import stats
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from messina.doppler import (  # noqa: E402
+from straitwatch.doppler import (  # noqa: E402
     KNOT, azimuth_unit, range_unit, decompose_offset, predicted_azimuth_shift, radial_velocity,
     radial_velocity_from_shift,
 )
-from messina.s1_geometry import SceneGeometry  # noqa: E402
-from messina.doppler_match import ais_state as shared_ais_state  # noqa: E402
+from straitwatch.s1_geometry import SceneGeometry  # noqa: E402
+from straitwatch.doppler_match import ais_state as shared_ais_state  # noqa: E402
 
 LABELS = PROJECT_ROOT / "data/processed/labels"
 DETS = PROJECT_ROOT / "data/processed/detections_all.csv"
@@ -60,7 +60,7 @@ BLUE, ORANGE, GREY, INK = "#257de0", "#f47230", "#9c9c9c", "#191919"
 def ais_state(track: pd.DataFrame, when: pd.Timestamp) -> dict | None:
     """AIS position and velocity of one ship at ``when`` (map frame).
 
-    Shared with the Doppler matcher (:func:`messina.doppler_match.ais_state`).
+    Shared with the Doppler matcher (:func:`straitwatch.doppler_match.ais_state`).
     Ships without a usable speed and course are skipped here: the check needs v_r.
     """
     st = shared_ais_state(track, when, TO_UTM, MAX_GAP)

@@ -14,7 +14,12 @@ from torch import nn
 
 
 class ShipNet(nn.Module):
-    def __init__(self, n_classes: int = 4):
+    """in_ch: image layers per chip (1 = VV, 2 = VV + VH).
+    n_scalars: extra measured numbers per chip (e.g. log length, log width),
+    joined to the 64 conv features just before the two output layers.
+    """
+
+    def __init__(self, n_classes: int = 4, in_ch: int = 1, n_scalars: int = 0):
         super().__init__()
 
         def block(c_in: int, c_out: int) -> nn.Sequential:
@@ -24,15 +29,19 @@ class ShipNet(nn.Module):
                 nn.MaxPool2d(2),
             )
 
-        # 64x64x1 -> 32x32x16 -> 16x16x32 -> 8x8x64 -> one 64-number summary
-        self.features = nn.Sequential(block(1, 16), block(16, 32), block(32, 64),
+        # 64x64xC -> 32x32x16 -> 16x16x32 -> 8x8x64 -> one 64-number summary
+        self.features = nn.Sequential(block(in_ch, 16), block(16, 32), block(32, 64),
                                       nn.AdaptiveAvgPool2d(1), nn.Flatten())
         self.dropout = nn.Dropout(0.3)
-        self.class_head = nn.Linear(64, n_classes)  # scores, one per class
-        self.length_head = nn.Linear(64, 1)         # log(length in m)
+        self.n_scalars = n_scalars
+        self.class_head = nn.Linear(64 + n_scalars, n_classes)  # scores, one per class
+        self.length_head = nn.Linear(64 + n_scalars, 1)         # log(length in m)
 
-    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, x: torch.Tensor, s: torch.Tensor | None = None
+                ) -> tuple[torch.Tensor, torch.Tensor]:
         z = self.dropout(self.features(x))
+        if self.n_scalars:
+            z = torch.cat([z, s], dim=1)  # [64 image numbers, measured numbers]
         return self.class_head(z), self.length_head(z).squeeze(1)
 
 

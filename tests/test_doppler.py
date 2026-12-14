@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from messina.doppler import (
+from straitwatch.doppler import (
     KNOT, azimuth_shift_from_fm_rate, azimuth_unit, decompose_offset,
     predicted_azimuth_shift, radial_velocity, radial_velocity_from_shift, range_unit,
     ship_velocity, slant_range,

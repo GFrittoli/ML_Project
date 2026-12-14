@@ -1,4 +1,4 @@
-name: messina
+name: straitwatch
 channels:
   - conda-forge
 dependencies:

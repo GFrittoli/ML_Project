@@ -3,9 +3,9 @@ import pandas as pd
 import pytest
 from pyproj import Transformer
 
-from messina.detect import match_ais
-from messina.doppler import KNOT
-from messina.doppler_match import (
+from straitwatch.detect import match_ais
+from straitwatch.doppler import KNOT
+from straitwatch.doppler_match import (
     MatchParams, ais_state, fit_noise_model, match_ais_doppler, predict,
 )
 

@@ -2,7 +2,7 @@
 
 ## Week 1 (2026-11-25)
 
-- Set up the `messina` conda environment from `environment.yml`.
+- Set up the `straitwatch` conda environment from `environment.yml`.
 - Learned why environments and version pinning matter: the yml pointed pip at the
   CUDA 12.8 PyTorch index, but pip pulled torch 2.15 built for CUDA 13.2 instead
   (a newer build from PyPI). It happened to work with my driver, but unpinned

@@ -1,10 +1,10 @@
 #!/usr/bin/env python
-"""Record raw AIS messages for the Strait of Messina. Stop with Ctrl+C."""
+"""Record raw AIS messages for the target strait (box in configs/ais.toml). Stop with Ctrl+C."""
 
 import argparse
 import sys
 
-from messina.ais_recorder import record
+from straitwatch.ais_recorder import record
 
 
 def main() -> int:

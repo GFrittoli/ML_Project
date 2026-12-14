@@ -5,7 +5,7 @@ For each of the processed scenes that have labels, takes the detections that
 are already in data/processed/detections_all.csv (no new detection run), the
 open-sea AIS ships of data/processed/labels/<scene>.csv, the day's AIS reports
 and the scene geometry from the SAFE zip, and pairs them again with
-:func:`messina.doppler_match.match_ais_doppler` (noise model from
+:func:`straitwatch.doppler_match.match_ais_doppler` (noise model from
 configs/doppler_match.toml), once without and once with the AIS lag correction.
 
 Writes, without touching the existing labels or detections:
@@ -37,11 +37,11 @@ from rasterio.windows import from_bounds
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from messina.chips import training_rows  # noqa: E402
-from messina.doppler_match import (  # noqa: E402
+from straitwatch.chips import training_rows  # noqa: E402
+from straitwatch.doppler_match import (  # noqa: E402
     MatchParams, match_ais_doppler, predict, ship_states,
 )
-from messina.s1_geometry import SceneGeometry  # noqa: E402
+from straitwatch.s1_geometry import SceneGeometry  # noqa: E402
 
 LABELS = PROJECT_ROOT / "data/processed/labels"
 OUT_DIR = PROJECT_ROOT / "data/processed/labels_doppler"

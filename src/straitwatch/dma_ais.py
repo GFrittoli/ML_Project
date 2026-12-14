@@ -26,7 +26,7 @@ from typing import Any
 
 import pandas as pd
 
-log = logging.getLogger("messina.dma_ais")
+log = logging.getLogger("straitwatch.dma_ais")
 
 CHUNK_ROWS = 1_000_000
 DOWNLOAD_BLOCK = 1 << 20  # 1 MiB

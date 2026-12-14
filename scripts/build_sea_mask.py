@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import rasterio
 
-from messina.detect import median_composite, sea_mask
+from straitwatch.detect import median_composite, sea_mask
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
