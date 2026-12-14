@@ -233,6 +233,8 @@ A ferry at 13 knots (6.7 m/s) moving mostly toward the radar can shift by
 that's roughly north–south. That matches what we saw (median 125–140 m, up
 to ~400 m), and it's why we pair detections within **1 km** instead of trusting the AIS pixel.
 
+The rule is derived and checked against 289 AIS-matched ships in §20 (slope 1.02).
+
 ---
 
 ## 12. Recall and precision (how we score the detector)
@@ -424,3 +426,325 @@ The network picks up some signal: it is well above chance on the rarer classes, 
 "Other" (7 of 9), which are mostly small boats. It doesn't yet beat the simple rules
 overall. The training curves show the usual sign of **too little data**: training
 accuracy keeps rising while test accuracy stays flat. The cure is more examples.
+
+**Run 2 (46 images, Doppler-matched labels, 2026-12-14).** 35 more dates (Aug–Nov 2026)
+gave 1196 chips (Cargo 581, Tanker 185, Passenger 103, Other 327), up from 276.
+
+| | run 1 | run 2A (same 3 test dates) | run 2B (10 November dates held out) |
+|---|---|---|---|
+| training / test chips | 211 / 65 | 1131 / 65 | 998 / 198 |
+| class accuracy | 40% | 45% | 48% |
+| always Cargo | 46% | 46% | 54% |
+| balanced accuracy (chance 25%) | 39% | 43% | 45% |
+| median length error | 28 m | 21 m | 26 m |
+| always median length | 32 m | 28 m | 28 m |
+
+With n = 198 the standard error is $\sqrt{0.45 \cdot 0.55/198} \approx 3.5\%$, so run 2B's
+balanced accuracy is clearly above chance, and the length head now beats both simple rules.
+The class head still doesn't beat "always Cargo" on plain accuracy. Unlike run 1, training
+accuracy also stops near 65%: the network can't separate the classes well even on chips it
+has seen. So more data alone is not enough. At 10 m pixels, a 150 m cargo ship and a
+150 m tanker look nearly the same. Next steps: radiometric calibration (σ⁰ instead of DN),
+adding the VH channel, and giving the model the measured length and context as inputs.
+
+---
+
+## 20. The Doppler speed check: measuring a ship's speed from its shift
+
+Section 11 stated the rule $\Delta x = -R\,v_r/V$. Here it is derived, tested
+against AIS on 289 matched ships, and turned around to measure speed from the image alone.
+
+### Where the shift comes from
+
+The radar measures the **phase** of each echo, and the phase depends on the distance
+$R(t)$ to the target: $\varphi(t) = -4\pi R(t)/\lambda$ (the pulse goes there and
+back, hence $2 \times 2\pi$). Phase changing in time is a frequency, the **Doppler frequency**:
+
+$$f(t) = \frac{1}{2\pi}\frac{d\varphi}{dt} = -\frac{2}{\lambda}\frac{dR}{dt}$$
+
+**A still target.** The satellite flies past at speed $V_{\text{eff}}$ (effective, see below).
+Take $t=0$ at closest approach, distance $R_0$. By Pythagoras
+$R(t) = \sqrt{R_0^2 + V_{\text{eff}}^2 t^2} \approx R_0 + \dfrac{V_{\text{eff}}^2 t^2}{2R_0}$, so
+
+$$f(t) = -\frac{2V_{\text{eff}}^2}{\lambda R_0}\,t = K_a\,t, \qquad K_a = -\frac{2V_{\text{eff}}^2}{\lambda R_0}$$
+
+The Doppler sweeps **linearly** from positive (approaching) to negative (receding).
+$K_a$ is the **azimuth FM rate**. The processor places each target at the moment its
+Doppler crosses **zero**: that's the "zero-Doppler" geometry of Sentinel-1.
+
+**A moving target.** If the ship also moves along the line of sight with speed
+$v_r$ (positive = range growing = moving **away** from the radar), $dR/dt$ gains $v_r$:
+
+$$f(t) = K_a\,t - \frac{2v_r}{\lambda}$$
+
+The extra term $f_D = -2v_r/\lambda$ is the ship's own Doppler. The zero crossing moves to
+
+$$t^* = \frac{2v_r}{\lambda K_a} = -\frac{R_0\,v_r}{V_{\text{eff}}^2}$$
+
+In that time the zero-Doppler line moves over the ground at speed $V_g$ (slower than
+the satellite, because the ground is closer to the Earth's centre), so the ship is drawn
+
+$$\Delta x = V_g\,t^* = -\frac{R_0\,v_r\,V_g}{V_{\text{eff}}^2}$$
+
+For a curved orbit, $V_{\text{eff}}^2 \approx V\,V_g$ ($V$ = satellite speed), and $V_g$ cancels:
+
+$$\boxed{\Delta x = -\frac{R}{V}\,v_r}$$
+
+The shift is measured along the flight direction. **Toward the radar ($v_r<0$) means pushed
+forward. Away from it means pushed back.**
+
+**Checking with the scene's own numbers** (10-02, a detection near the middle):
+$V$ = 7,588 m/s, $V_g$ = 6,764 m/s, $\lambda$ = 5.547 cm, $R$ = 841.8 km. Then
+$2VV_g/(\lambda R)$ = 2,198.6 Hz/s, and the annotation file gives $K_a$ = −2,198.9 Hz/s.
+They agree to 0.02%, so the simple $R/V$ form is exact enough. $R/V$ = **111 m of shift per m/s**
+(106–121 m per m/s across the images).
+
+### Radial speed from AIS
+
+AIS gives speed over ground (SOG, knots) and course (COG, degrees from north). As a vector,
+$\mathbf v = \text{SOG}\cdot 0.5144\,(\sin \text{COG},\ \cos \text{COG})$ (east, north, in m/s).
+
+Only the **ground-range** part changes the distance to the radar. The radar looks down
+at an angle (incidence $\theta$, 30–42° for our ships), so only $\sin\theta$ of that motion is along
+the line of sight:
+
+$$v_r = (\mathbf v \cdot \hat{\mathbf r})\,\sin\theta, \qquad \hat{\mathbf r} = \text{heading} + 90^\circ$$
+
+Sentinel-1 looks to the **right** of its track, hence $+90°$. The geolocation grid confirms it:
+the direction in which slant range grows is heading + 90.1°.
+
+**Worked example.** Descending pass, heading −166.7° (flying SSW), so the radar looks
+toward −76.6° (WNW). A ferry at 12 kn (6.2 m/s) sailing due east (90°):
+$\mathbf v\cdot\hat{\mathbf r} = 6.2\cos(90 - (-76.6)) = 6.2\cos 166.6° = -6.0$ m/s (toward the radar).
+At $\theta$ = 35°, $v_r = -6.0 \times 0.574 = -3.45$ m/s, so
+$\Delta x = 111 \times 3.45$ ≈ **+380 m forward** (to the SSW).
+
+### Splitting the observed offset
+
+Offset = detection − AIS position, both in UTM metres. Rotate it into the satellite's frame:
+
+$$\Delta_{az} = \Delta\mathbf x \cdot \hat{\mathbf a}, \qquad \Delta_{rg} = \Delta\mathbf x \cdot \hat{\mathbf r}$$
+
+with $\hat{\mathbf a}$ the flight direction. Only $\Delta_{az}$ should depend on $v_r$. $\Delta_{rg}$ is the
+**control**: it measures everything else (detector error, AIS error) and should look like noise.
+
+Two details that matter at this precision:
+- **Grid north ≠ true north.** In UTM zone 33 at 12.5° E, grid north is rotated about 2° from
+  true north. COG is a true bearing. The code moves the ship 100 m along its course on the
+  ellipsoid and projects both points, so the velocity is in the same grid as the image.
+- **Each ship has its own time.** A scene takes ~25 s. A ship at the top is imaged several
+  seconds before one at the bottom (median 3.8 s from the middle). At 10 m/s that's tens
+  of metres, so AIS is interpolated at each detection's own zero-Doppler time (read from the grid).
+
+### Fitting: is the slope 1?
+
+Plot observed $\Delta_{az}$ against predicted $-Rv_r/V$. If the physics is right, the points lie on
+$y = x$. The fit uses **Theil–Sen**: the slope is the **median of the slopes between all pairs
+of points**. A few wrong matches can't drag it, unlike least squares (it tolerates up to ~29%
+bad points). The 95% interval comes from the **bootstrap**: draw 289 pairs at random *with
+replacement*, refit, repeat 2,000 times, and keep the middle 95% of the slopes.
+
+**Outliers** are flagged with a **robust z-score**: $z = (r - \text{median})/(1.4826\cdot\text{MAD})$,
+with MAD = median absolute deviation. 1.4826 makes the MAD equal the standard deviation
+for normal data. $|z| > 3.5$ is an outlier.
+
+### Results (11 images, 289 pairs, run 2026-12-13)
+
+| | value |
+|---|---|
+| slope (Theil–Sen) | **1.022**, 95% CI [1.000, 1.046] |
+| intercept | +8 m, CI [−1, 14] |
+| Pearson r | 0.79 (all), 0.98 (without outliers) |
+| Spearman ρ | 0.87 |
+| outliers | 11 (3.8%) |
+| $v_r$ error, SAR vs AIS (no outliers) | RMSE **0.31 m/s = 0.60 kn**, bias −0.01 m/s |
+| spread of azimuth offset / residual / range offset | 115 / 29 / 22 m (robust sd) |
+| stationary ships (SOG < 0.5 kn, n = 67) | median az +3 m, range −7 m |
+| slope by pass | ascending 0.99, descending 1.07 |
+
+**The model holds.** The slope is 1 within its uncertainty, and the sign convention above is
+confirmed by the data (with the opposite sign the slope would be −1). Removing the Doppler
+shift shrinks the along-track scatter from 115 m to 29 m, close to the 22 m of the range control.
+Ships standing still show a bias of only a few metres, less than a pixel, so the image's
+geolocation is good.
+
+### Figures (catalogue with full descriptions: [`figures.md`](figures.md))
+
+- `outputs/doppler_predicted_vs_observed.png`: how far each ship appears from its AIS position along the
+  satellite track, against the shift the Doppler formula predicts from its AIS speed. The points follow the
+  1:1 line (slope 1.02, 95% CI 1.00–1.05), so the formula Δx = −R·v_r/V explains the shift.
+- `outputs/doppler_speed_sar_vs_ais.png`: each ship's line-of-sight speed measured from the radar image alone
+  (by inverting its along-track shift), against the same speed computed from AIS. They agree within
+  0.31 m/s (0.60 kn) RMSE, without outliers.
+- `outputs/doppler_residuals.png`: what is left of the offsets once the predicted Doppler shift is removed.
+  It's about as narrow as the across-track control (29 m vs 22 m robust sd) and doesn't depend on ship speed,
+  so the formula removes the speed-related shift.
+
+### Error propagation and the precision floor
+
+$v_r = -\Delta_{az}\,V/R$. The relative errors of $V$ and $R$ are below 0.1%, so almost all the
+error comes from the offset:
+
+$$\sigma_{v_r} = \frac{V}{R}\,\sigma_{\Delta}, \qquad
+\sigma_{\Delta}^2 = \sigma_{\text{detector}}^2 + \sigma_{\text{AIS}}^2 + \dots$$
+
+- **One pixel** (10 m) → $10/111$ = **0.09 m/s = 0.17 kn**. This is the resolution limit.
+- **Measured noise**: the range control has a robust sd of 22 m, i.e. 0.20 m/s (0.38 kn) at 1σ.
+  So the smallest $v_r$ we can call "moving" at 2σ is about **0.4 m/s ≈ 0.8 kn** of line-of-sight speed.
+- The observed RMSE (0.31 m/s) is a bit bigger: the azimuth residual (29 m) has extra error
+  that the range doesn't. One likely source is below.
+
+### The inversion: speed from the image alone
+
+$$v_r = -\frac{V}{R}\,\Delta_{az}$$
+
+To use it without AIS, you need $\Delta_{az}$, the distance from the bright ship to where it
+*really* is. In practice that's the ship's **wake**: the wake is still water and isn't shifted,
+so the ship appears beside its own wake. Even then you get only **one component**:
+$v_{\text{ground range}} = v_r/\sin\theta$. Motion along the track is invisible to Doppler.
+For the full speed you need the course too (from the wake direction or the hull's axis):
+$\text{SOG} = v_{\text{ground range}} / \cos(\text{COG} - \text{range bearing})$, which blows up
+when the ship sails parallel to the track.
+
+### Surprise: AIS lags the image by ~3–4 seconds
+
+Without outliers, the offsets grow with the ship's speed in **both** directions:
+- range offset vs ground-range speed: slope **3.2 s**;
+- azimuth residual vs along-track speed: slope **4.2 s**.
+
+A slope in seconds means the ship is *ahead of its AIS position along its own course*, by
+3–4 seconds of sailing. That's what you would see if the AIS timestamps were a few seconds late
+(for example, the time the shore station received the message rather than the GPS fix time).
+At 10 m/s that's 30–40 m. It would explain why the azimuth residual (29 m) is wider than the range one (22 m).
+Correcting it is a possible next step.
+
+---
+
+## 21. The Doppler-aware matcher: Mahalanobis gate, chi-square threshold, likelihood fit
+
+The old matcher pairs each detection with the nearest AIS ship within 1 km. §20 showed a moving ship
+is drawn up to ~500 m along the track from its AIS position, so "nearest" can be the wrong blob,
+and 1 km is both too big (for a ship standing still, ±60 m would do) and too small (for a fast ship with
+no course, the shift can reach ~1 km). The new matcher **predicts where each ship should appear** and
+**how uncertain that prediction is**, and pairs by how many "sigmas" apart detection and prediction are.
+
+### The prediction
+
+For each AIS ship, at the moment the radar imaged it:
+
+$$\mathbf p = \mathbf x_{\text{AIS}} + \Big(-\frac{R}{V}v_r + b_{az}\Big)\hat{\mathbf a} + b_{rg}\,\hat{\mathbf r} \;\;[+\;\tau\,\mathbf v \text{ if the lag correction is on}]$$
+
+$\hat{\mathbf a}$ = flight direction, $\hat{\mathbf r}$ = range direction, $b$ = small fitted biases, $\tau$ = AIS lag (below).
+
+### The uncertainty: a covariance ellipse
+
+The error of $\mathbf p$ is described by a 2×2 **covariance matrix** $\Sigma$ in (along, across) coordinates.
+Independent errors add their covariances:
+
+$$\Sigma = \underbrace{\begin{pmatrix}\sigma_{az0}^2 & 0\\ 0 & \sigma_{rg0}^2\end{pmatrix}}_{\text{position noise}}
++ \underbrace{\Big(\frac{R}{V}\Big)^2\sigma_{v_r}^2\begin{pmatrix}1&0\\0&0\end{pmatrix}}_{\text{error of the shift}}
++ \underbrace{\sigma_\tau^2\,\mathbf v\mathbf v^{\mathsf T}}_{\text{lag spread}}$$
+
+- **Position noise**: detector centroid, GPS, where the AIS antenna sits on the hull.
+- **Error of the shift**: $v_r = s\cos\alpha\,\sin\theta$ ($s$ = speed, $\alpha$ = angle between course and range
+  direction). By error propagation (first-order Taylor),
+  $\sigma_{v_r}^2 = \sin^2\theta\,[\cos^2\alpha\;\sigma_{s}^2 + s^2\sin^2\alpha\;\sigma_{\text{COG}}^2]$:
+  a speed error matters when the ship sails across the track, a course error when it sails along it.
+  The shift error is purely **along-track**, hence the matrix with a single 1.
+- **Lag spread**: an unknown time error $\delta t$ displaces the ship by $\mathbf v\,\delta t$, *along its own course*,
+  so it adds $\sigma_\tau^2 \mathbf v \mathbf v^{\mathsf T}$, a thin ellipse pointing along the course.
+  If the mean lag $\tau$ is not corrected, its full size counts as error: $\sigma_\tau^2 \to \sigma_\tau^2 + \tau^2$.
+
+**No course or no speed.** Then the shift can be anything between $-a$ and $+a$, with
+$a = \frac{R}{V} s_{\max}\sin\theta$ ($s_{\max}$ = the reported speed, or 30 kn with no speed at all). A uniform
+spread on $[-a, a]$ has variance $a^2/3$, so that is added along-track and the predicted shift is 0. This
+makes an ellipse stretched along the track (e.g. ±400 m at 12 kn), but still narrow across it.
+
+### Mahalanobis distance
+
+With offset $\mathbf r$ = detection − prediction, split into along/across parts $(a, b)$:
+
+$$d^2 = \mathbf r^{\mathsf T}\Sigma^{-1}\mathbf r = \frac{\Sigma_{rr}a^2 - 2\Sigma_{ar}ab + \Sigma_{aa}b^2}{\Sigma_{aa}\Sigma_{rr} - \Sigma_{ar}^2}$$
+
+(the inverse of a 2×2 matrix written out). It measures distance **in sigmas, along each axis of the ellipse**:
+100 m along-track for a fast ship whose shift is uncertain can be "1σ", while 100 m across-track for a moored
+ship is "5σ". With a diagonal $\Sigma$ it is just $(a/\sigma_a)^2 + (b/\sigma_b)^2$.
+
+### The gate: chi-square with 2 degrees of freedom
+
+If the model is right, a *correct* pair's $(a, b)$ is a 2-D Gaussian, and then $d^2$ follows a **chi-square
+distribution with 2 degrees of freedom**. For 2 dof it has a simple form: $P(d^2 \le g) = 1 - e^{-g/2}$, so the
+threshold that keeps a fraction $p$ of correct pairs is
+
+$$g = -2\ln(1-p) = -2\ln(0.001) = 13.8 \quad (p = 99.9\%), \qquad \sqrt{g} = 3.7\sigma$$
+
+Why a chi-square gate and not a hard cap (say 300 m)? A single cap can't fit both cases: it would be 15σ for a
+ship standing still (letting in junk) and would cut off fast ships with no course, whose shift can be 1 km.
+The chi-square gate scales with each ship's own uncertainty. It has a clear meaning: it loses about 1 correct
+pair in 1,000 (≈ 0.3 of our 280). No extra hard cap is needed: the largest ellipse (30 kn, no course) is about ±1 km along-track.
+
+### How this enters the Hungarian assignment
+
+The cost of pairing detection $i$ with ship $j$ is −2 × log-likelihood, relative to a ship with only position noise:
+
+$$c_{ij} = d^2_{ij} + \ln\frac{\det\Sigma_j}{\det\Sigma_0}, \qquad \Sigma_0 = \mathrm{diag}(\sigma_{az0}^2, \sigma_{rg0}^2)$$
+
+The $\ln\det$ term matters. Without it, a ship with a huge ellipse (no course) would be "close" to everything
+and steal detections from ships with sharp predictions. With it, a vague prediction has to fit much better
+to win. Pairs outside the gate get an infinite cost.
+
+Each detection also gets its own **"stay unpaired" column**, costing exactly $g$. The Hungarian algorithm
+(§9) then never forces a detection onto a bad pair just because it must assign every row. Leaving a detection
+alone costs as much as a pair right at the edge of the gate. It is the textbook way to run an assignment with
+"no match" allowed: the cost matrix is $[\,C \mid D\,]$ with $D$ = $g$ on the diagonal and ∞ elsewhere.
+
+### Fitting the noise model: maximum likelihood
+
+The sigmas, biases and lag are not guessed: they are fitted to the 278 correct pairs of §20 (outliers removed)
+by **maximum likelihood**, i.e. choosing the values that make the observed offsets most probable:
+
+$$-\ln L = \sum_i \tfrac12\big[d_i^2 + \ln\det\Sigma_i\big] + \text{const}$$
+
+and minimising it numerically (Nelder–Mead, restarted until it stops improving). The 95% intervals come from the bootstrap (§20).
+
+| parameter | fit | 95% CI | meaning |
+|---|---|---|---|
+| $\sigma_{az0}$ | 18.6 m | 14.9–21.9 | position noise along track |
+| $\sigma_{rg0}$ | 18.6 m | 16.7–20.5 | position noise across track |
+| $b_{az}$ | +4.9 m | 2.7–7.8 | mean offset along track |
+| $b_{rg}$ | −11.3 m | −13.9 to −8.9 | mean offset across track |
+| $\tau$ | **3.6 s** | 2.5–4.7 | mean AIS lag: the ship is ahead of its AIS position |
+| $\sigma_\tau$ | 6.8 s | 5.6–8.1 | ship-to-ship spread of the lag |
+| $\sigma_{\text{COG}}$ | 2° | fixed | can't be told apart from $\sigma_\tau$ (both grow with speed), so set to a typical GPS value |
+| $\sigma_s$ | 0.1 kn | fixed | AIS speed resolution |
+
+**Is the lag real? A likelihood-ratio test.** Fit again with $\tau$ forced to 0. Twice the difference in
+$-\ln L$ follows a chi-square with 1 degree of freedom (one parameter removed) if the lag isn't real:
+$2\Delta = 2(2590.6 - 2572.0) = 37.3$, $p = 10^{-9}$. **The lag is real**, and it matches §20's rough 3–4 s.
+The spread $\sigma_\tau$ = 6.8 s is large: it is better read as "position error that grows with speed" (≈ 40 m at 12 kn)
+than as clocks really differing by 7 s.
+
+**Apply the lag in the matcher?** It tightens the residuals (median 27 → 23 m, 90th percentile 67 → 58 m),
+but changes the pairing of only 1 detection of 1,113. So it stays **off by default** (`apply_lag = false`),
+and its size is counted as uncertainty instead.
+
+### Results on the 11 images (`scripts/compare_matchers.py`)
+
+| | old (nearest, 1 km) | new (Doppler-aware) |
+|---|---|---|
+| pairs | 295 | 281 |
+| kept (same detection, same ship) | | 273 |
+| ship moved to another detection | | 8 |
+| detection given a different ship | | 0 |
+| dropped (outside the gate) | | 14 |
+| §20 outliers fixed | | 8 of 11 |
+| distance to (predicted) position, median / 90% / max | 82 / 319 / 955 m (raw AIS) | 27 / 67 / 169 m |
+| same, old pairs vs the Doppler prediction | 30 / 88 / 1,262 m | |
+| CNN chips: class labels changed | | 0 (12 leave, 8 join) |
+
+In the Øresund, ships are far enough apart that the old matcher never gave a detection the **wrong ship**.
+What it got wrong was **which blob**: all 8 re-pairings are the same ship split into two detections 68–120 m
+apart (bright hull and a fainter fragment: sidelobe, superstructure or wake). The old matcher took the blob nearest
+the AIS point. The new one takes the blob at the predicted shift, which in 7 of 8 cases is the bigger one
+(e.g. 146 vs 9 pixels). So the chips get centred on the hull. Of the 14 dropped pairs, 7 are §20's outliers and 9 are moored boats flagged "static" (3 are both);
+the last one is a passenger ship whose detection was 140 m off its prediction. Crowded straits like Messina, with more ships close together, are where wrong-ship pairs should start to appear.

@@ -132,8 +132,12 @@ def main() -> int:
         print(f"  {c:9s} " + " ".join(f"{v:7d}" for v in row))
 
     h = np.array(history)
-    fig, ax = plt.subplots(1, 3, figsize=(14, 4))
+    fig, ax = plt.subplots(1, 3, figsize=(14, 4.4), layout="constrained")
+    fig.suptitle("Training curves (one point per epoch = one pass over the training chips)")
     ax[0].plot(h[:, 0]); ax[0].set_title("training loss"); ax[0].set_xlabel("epoch")
+    ax[0].set_ylabel("cross-entropy + w × Huber(log length) (no unit)")
+    ax[1].set_ylabel("fraction of chips with the right class")
+    ax[2].set_ylabel("median |predicted − AIS length| (m)")
     ax[1].plot(h[:, 1], label="train"); ax[1].plot(h[:, 2], label="test")
     ax[1].axhline(base_acc, ls="--", c="gray", label="always majority")
     ax[1].set_title("class accuracy"); ax[1].legend(); ax[1].set_xlabel("epoch")
@@ -142,7 +146,8 @@ def main() -> int:
     ax[2].set_title("median length error (m)"); ax[2].legend(); ax[2].set_xlabel("epoch")
     fig.savefig(PROJECT_ROOT / "outputs/training_curves.png", dpi=110, bbox_inches="tight")
 
-    fig, ax = plt.subplots(1, 2, figsize=(11, 4.5))
+    fig, ax = plt.subplots(1, 2, figsize=(12, 4.8), layout="constrained")
+    fig.suptitle(f"Results on the held-out test dates ({len(true_len)} chips)")
     im = ax[0].imshow(conf, cmap="Blues")
     ax[0].set_xticks(range(len(CLASSES)), CLASSES); ax[0].set_yticks(range(len(CLASSES)), CLASSES)
     ax[0].set_xlabel("predicted"); ax[0].set_ylabel("true (AIS)")
@@ -150,10 +155,11 @@ def main() -> int:
         for j in range(len(CLASSES)):
             ax[0].text(j, i, conf[i, j], ha="center", va="center")
     ax[0].set_title(f"test class confusion (accuracy {acc:.0%})")
-    fig.colorbar(im, ax=ax[0], fraction=0.046)
-    ax[1].scatter(true_len, pred_len, s=15)
+    fig.colorbar(im, ax=ax[0], fraction=0.046, label="number of test chips")
+    ax[1].scatter(true_len, pred_len, s=15, label="test chip")
     lim = [0, max(true_len.max(), pred_len.max()) * 1.05]
-    ax[1].plot(lim, lim, "k--", lw=1)
+    ax[1].plot(lim, lim, "k--", lw=1, label="perfect prediction (1:1)")
+    ax[1].legend(loc="upper left")
     ax[1].set_xlim(lim); ax[1].set_ylim(lim)
     ax[1].set_xlabel("AIS length (m)"); ax[1].set_ylabel("predicted length (m)")
     ax[1].set_title(f"test length (median error {err:.0f} m)")

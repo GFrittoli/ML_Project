@@ -4,6 +4,8 @@
 For each data/raw/s1/*.SAFE.zip whose AIS day is already filtered:
   1. scripts/overlay_ais.py  -> crop + AIS positions at image time (skipped if done)
   2. scripts/detect_ships.py -> detections paired with AIS
+   (--matcher doppler, the default, pairs with the Doppler-aware matcher;
+    --matcher radius gives the old nearest-within-1-km rule)
 Then pools all detections and marks spots seen in >= --min-scenes images as
 static (wind turbines, bridge pillars). Writes data/processed/detections_all.csv.
 
@@ -24,9 +26,9 @@ from messina.static_clutter import flag_static
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(script: str, arg: str) -> None:
+def run(script: str, *args: str) -> None:
     """Run another script of this project with the same Python, stop on failure."""
-    subprocess.run([sys.executable, str(PROJECT_ROOT / "scripts" / script), arg], check=True)
+    subprocess.run([sys.executable, str(PROJECT_ROOT / "scripts" / script), *args], check=True)
 
 
 def main() -> int:
@@ -34,6 +36,9 @@ def main() -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--min-scenes", type=int, default=3)
     parser.add_argument("--radius", type=float, default=60.0)
+    parser.add_argument("--matcher", choices=["doppler", "radius"], default="doppler",
+                        help="AIS pairing passed to detect_ships.py: Doppler-aware (default) "
+                             "or the old nearest-within-1-km rule")
     args = parser.parse_args()
 
     ais_dir = PROJECT_ROOT / load_config(PROJECT_ROOT / "configs/dma_ais.toml")["output"]["processed_dir"]
@@ -47,7 +52,7 @@ def main() -> int:
         print(f"\n=== {scene} ===")
         if not (PROJECT_ROOT / f"data/processed/labels/{scene}.csv").exists():
             run("overlay_ais.py", str(safe_zip))
-        run("detect_ships.py", scene)
+        run("detect_ships.py", scene, "--matcher", args.matcher)
         d = pd.read_csv(PROJECT_ROOT / f"data/processed/detections/{scene}.csv")
         d.insert(0, "scene", scene)
         frames.append(d)

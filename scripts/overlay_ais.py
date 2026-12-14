@@ -69,14 +69,21 @@ def main() -> int:
         b = src.bounds
     lo, hi = np.nanpercentile(img, [2, 99.5])
     fig, ax = plt.subplots(figsize=(12, 13))
-    ax.imshow(img, cmap="gray", vmin=lo, vmax=hi, extent=(b.left, b.right, b.bottom, b.top))
-    for stype, g in ships.groupby("ship_type"):
-        ax.scatter(g["x"], g["y"], s=60, facecolors="none", linewidths=1.2,
-                   edgecolors=TYPE_COLORS.get(stype, "yellow"), label=f"{stype} ({len(g)})")
-    ax.legend(loc="upper right", fontsize=9)
-    ax.set_title(f"Sentinel-1 VV (dB) {when:%Y-%m-%d %H:%M} UTC with AIS ships, Oresund")
-    ax.set_xlabel("UTM 33N easting (m)")
-    ax.set_ylabel("northing (m)")
+    km = (b.left / 1e3, b.right / 1e3, b.bottom / 1e3, b.top / 1e3)
+    im = ax.imshow(img, cmap="gray", vmin=lo, vmax=hi, extent=km)
+    fig.colorbar(im, ax=ax, fraction=0.035, pad=0.02,
+                 label="VV backscatter σ0 (dB); bright = strong echo (ships, land)")
+    # One legend entry per colour: the types without their own colour share one entry.
+    group = ships["ship_type"].where(ships["ship_type"].isin(TYPE_COLORS), "other types")
+    for name, g in ships.groupby(group):
+        ax.scatter(g["x"] / 1e3, g["y"] / 1e3, s=60, facecolors="none", linewidths=1.2,
+                   edgecolors=TYPE_COLORS.get(name, "yellow"), label=f"{name} ({len(g)})")
+    ax.legend(loc="upper right", fontsize=9,
+              title=f"AIS ship type (count); {len(ships)} ships", title_fontsize=9)
+    ax.set_title(f"Sentinel-1 VV {when:%Y-%m-%d %H:%M} UTC, Øresund, with AIS positions "
+                 "interpolated to image time")
+    ax.set_xlabel("UTM 33N easting (km)")
+    ax.set_ylabel("UTM 33N northing (km)")
     out_png = PROJECT_ROOT / f"outputs/{scene}_overlay.png"
     out_png.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_png, dpi=130, bbox_inches="tight")

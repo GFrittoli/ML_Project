@@ -519,6 +519,18 @@ ax.imshow(img, cmap="gray", vmin=lo, vmax=hi, extent=(b.left, b.right, b.bottom,
 ```
 Contrast stretch: the darkest 2% turn black and the brightest 0.5% turn white.
 `extent` lines the picture up with map coordinates, so the AIS points land in the right place.
+The extent and the points are divided by 1,000, so the axes read in **km** instead of
+6,180,000-style metres.
+
+```python
+fig.colorbar(im, ax=ax, fraction=0.035, pad=0.02, label="VV backscatter σ0 (dB); ...")
+group = ships["ship_type"].where(ships["ship_type"].isin(TYPE_COLORS), "other types")
+for name, g in ships.groupby(group):
+```
+The **colourbar** says what grey level means (σ0 in dB). `where` keeps a ship type
+only if it has its own colour in `TYPE_COLORS` and renames the rest "other types". That way
+the legend has one entry per colour, with counts, instead of a dozen yellow entries.
+Each figure is described in [`figures.md`](figures.md).
 
 ---
 
@@ -737,6 +749,29 @@ looks up each AIS ship's pixel in the sea mask, so we only judge the detector on
 ships it could actually see (not ones in port). Then it saves
 `data/processed/detections/<scene>.csv` and draws green/red/yellow markers.
 
+```python
+if args.matcher == "doppler":
+    params = MatchParams.from_toml(PROJECT_ROOT / "configs/doppler_match.toml")
+    geom = SceneGeometry(PROJECT_ROOT / f"data/raw/s1/{args.scene}.SAFE.zip")
+    ais = pd.read_parquet(ais_dir / f"aisdk-{geom.mid_time:%Y-%m-%d}.parquet", columns=[...])
+    near = (ais["timestamp"] - geom.mid_time).abs() <= pd.Timedelta(minutes=6)
+    states = ship_states(sea_ships, ais[near], geom)
+    matched = match_ais_doppler(dets, states, params)
+else:
+    matched = match_ais(dets, sea_ships, max_dist=args.max_dist)
+```
+**Pairing with AIS.** By default (`--matcher doppler`), the Doppler-aware matcher (§19): it reads the
+noise model from the config, the geometry from the SAFE zip (only the small annotation file, nothing is
+extracted), and the day's AIS reports within 6 minutes of the image (enough for the 5-minute interpolation
+rule). It then works out each open-sea ship's state at its own imaging time and pairs.
+`--matcher radius` is the old nearest-within-`--max-dist` rule. `:%Y-%m-%d` inside an f-string formats a
+timestamp as a date. The saved CSV gets extra columns with the new matcher (`match_resid`, `match_d2`, `pred_shift`).
+
+The picture has axes in km, a colourbar for σ0 (dB), and a legend entry for the blue land
+tint. Matplotlib only lists things that were drawn with a `label`, so an invisible
+zero-size rectangle (`plt.Rectangle((0, 0), 0, 0, ..., label=...)`) is added just to put
+the tint in the legend. See [`figures.md`](figures.md).
+
 ---
 
 ## 7. `src/messina/static_clutter.py`: things that never move
@@ -791,6 +826,16 @@ it fails.
 dets = pd.concat(frames, ignore_index=True)
 dets["static"] = flag_static(dets, radius=args.radius, min_scenes=args.min_scenes)
 ```
+```python
+def run(script: str, *args: str) -> None:
+    subprocess.run([sys.executable, str(PROJECT_ROOT / "scripts" / script), *args], check=True)
+...
+run("detect_ships.py", scene, "--matcher", args.matcher)
+```
+`*args` collects any number of extra arguments into a tuple, and `*args` inside the list unpacks
+them again, so `run` can pass flags along. `--matcher` (default `doppler`) chooses how
+`detect_ships.py` pairs detections with AIS (§6 and §19); `--matcher radius` gives the old rule.
+
 Stacks all images' detections into one table and adds the `static` column.
 The summary counts: training examples (paired with AIS), static objects, and
 moving objects without AIS.
@@ -880,6 +925,8 @@ Examples:
 - `test_normalise_removes_sea_level`: the same chip made 7 dB brighter (a windier day) must give exactly the same normalised chip.
 - `test_shipnet_output_shapes`: 5 fake chips in, 5×4 class scores and 5 lengths out.
 - `test_augment_keeps_pixel_values`: rotating or mirroring moves pixels around but never changes them.
+- `tests/test_doppler.py` (§16): a satellite flying north with a ship sailing west at 1 m/s and 30° incidence must give v_r = −0.5 m/s and a forward shift of R/V × 0.5; predict → invert gives back the same v_r; a still ship and a ship sailing parallel to the track give zero; the FM-rate form equals −R v_r / V.
+- `tests/test_doppler_match.py` (§19): a 15 kn ship whose Doppler shift puts it nearer a moored ship's AIS point. The old matcher pairs it with the moored ship, the new one with the right ship. A still ship isn't shifted. A ship with speed (12 kn) but no course could be shifted up to ±400 m. It gets a gate ±850 m along the track (σ = 230 m) but only ±87 m across it, so a detection 350 m along is accepted and one 350 m across is not. A detection 2 km from everything stays unpaired (and the gate is 13.8). AIS "not available" codes (102.3 kn, 360°) give no velocity. The likelihood fit recovers known lag, biases and sigmas from 400 simulated pairs.
 
 `monkeypatch` (in `test_fetch_all_paginates`) temporarily swaps the real
 internet call for a fake one, so the test runs offline in milliseconds.
@@ -963,6 +1010,9 @@ np.savez_compressed(out / "chips.npz", X=np.stack(chips), cls=..., length=..., d
 (~4 MB). Training then loads it in a fraction of a second, without touching the big images.
 
 The picture `outputs/chips_examples.png` shows 6 chips per class with the AIS length.
+`fig.colorbar(im, ax=axes, ...)` draws **one** colourbar for the whole grid (`axes` is the
+4×6 array of panels). That works because every chip uses the same scale (`vmin=-0.5, vmax=2.0`),
+in normalised units: (σ0 − chip median) / 10 dB, see §12. See [`figures.md`](figures.md).
 
 ## 14. `src/messina/model.py`: the neural network
 
@@ -1101,3 +1151,581 @@ balanced = np.mean([(pred[yte == c] == c).mean() for c in ...])
 
 **Balanced accuracy** is the average of the per-class hit rates. It's the fair score when classes have different sizes, and chance level is 25%.
 The **confusion matrix** counts, for each true class (row), what the model answered (column).
+
+**The two figures.** `layout="constrained"` lets Matplotlib make room for titles,
+labels and colourbars, so they don't overlap (before, the confusion matrix's colourbar sat
+on top of the length plot's axis label). Every y-axis now says what it measures and in which unit:
+the loss has no unit; accuracy is a fraction from 0 to 1; length error is in metres. The confusion
+colourbar counts test chips. The dashed 1:1 line in the length plot has a legend entry.
+Both figures are described in [`figures.md`](figures.md).
+
+## 16. `src/messina/doppler.py`: the Doppler shift, forward and backward
+
+Small **pure** functions: numbers in, numbers out, no files. Each works on a
+single value or a whole NumPy array at once. The math is in `math.md` §20.
+
+```python
+C = 299_792_458.0
+KNOT = 1852.0 / 3600.0
+```
+The speed of light (m/s) and one knot in m/s: a nautical mile (1,852 m) per hour = 0.514 m/s.
+The `_` in numbers is just a visual separator.
+
+```python
+def _unit(bearing_deg):
+    b = np.radians(bearing_deg)
+    return np.sin(b), np.cos(b)
+```
+A **bearing** is measured clockwise from north. Its unit vector in (east, north) is
+(sin, cos): 0° → (0, 1) north, 90° → (1, 0) east. The leading `_` means "internal helper".
+
+```python
+def azimuth_unit(heading_deg):
+    return _unit(heading_deg)
+
+def range_unit(heading_deg, right_looking=True):
+    return _unit(np.asarray(heading_deg) + (90.0 if right_looking else -90.0))
+```
+The two axes of the radar: **azimuth** = the direction the satellite flies; **ground range**
+= away from the radar, at a right angle. Sentinel-1 looks right, so that's heading + 90°.
+`np.asarray` lets the `+ 90` work on a single number or a whole column.
+
+```python
+def ship_velocity(sog_kn, cog_deg):
+    speed = np.asarray(sog_kn, dtype=float) * KNOT
+    e, n = _unit(cog_deg)
+    return speed * e, speed * n
+```
+AIS speed (knots) and course (degrees) → velocity (east, north) in m/s.
+
+```python
+def radial_velocity(v_east, v_north, heading_deg, incidence_deg, right_looking=True):
+    re, rn = range_unit(heading_deg, right_looking)
+    v_ground_range = np.asarray(v_east) * re + np.asarray(v_north) * rn
+    return v_ground_range * np.sin(np.radians(incidence_deg))
+```
+The **dot product** `v · r̂` keeps only the part of the motion pointing away from the radar.
+Multiplying by sin(incidence) tilts it onto the slanted line of sight. Positive = moving away.
+
+```python
+def slant_range(two_way_time_s):
+    return C * np.asarray(two_way_time_s) / 2.0
+```
+The annotation stores the pulse's round-trip time. Distance = speed × time / 2 (there and back).
+
+```python
+def predicted_azimuth_shift(v_r, slant_range_m, sat_speed):
+    return -np.asarray(slant_range_m) * np.asarray(v_r) / np.asarray(sat_speed)
+
+def radial_velocity_from_shift(dx_az, slant_range_m, sat_speed):
+    return -np.asarray(dx_az) * np.asarray(sat_speed) / np.asarray(slant_range_m)
+```
+The rule Δx = −R v_r / V and its **inverse** (solve for v_r). Positive Δx = along the flight direction.
+
+```python
+def doppler_shift(v_r, wavelength):
+    return -2.0 * np.asarray(v_r) / wavelength
+
+def azimuth_shift_from_fm_rate(v_r, wavelength, fm_rate, ground_speed):
+    return np.asarray(ground_speed) * doppler_shift(v_r, wavelength) / np.abs(fm_rate)
+```
+The same shift computed the "radar engineer's way", from the processor's own numbers:
+the extra Doppler f_D, divided by how fast Doppler sweeps (FM rate, Hz/s), gives a delay in seconds;
+times the ground speed gives metres. A test checks both ways give the same answer.
+
+```python
+def decompose_offset(dx_east, dy_north, heading_deg, right_looking=True):
+    ae, an = azimuth_unit(heading_deg)
+    re, rn = range_unit(heading_deg, right_looking)
+    return dx_east * ae + dy_north * an, dx_east * re + dy_north * rn
+```
+A **rotation**: turns a map offset (east, north) into (along-track, across-track) parts by
+projecting it on the two unit vectors. The length is unchanged.
+
+## 17. `src/messina/s1_geometry.py`: the scene's geometry from the SAFE zip
+
+```python
+def load_annotation(safe_zip, pol="vv"):
+    with zipfile.ZipFile(safe_zip) as zf:
+        hits = [n for n in zf.namelist()
+                if "/annotation/s1" in n and f"-{pol.lower()}-" in n and n.endswith(".xml")]
+        ...
+        return ET.fromstring(zf.read(hits[0]))
+```
+Opens the 1.7 GB zip **without extracting it**: `namelist()` lists the files inside, and
+`zf.read` reads just the small (~2 MB) VV annotation XML. (The `calibration/` and `rfi/` folders
+have XMLs too, which is why the path must contain `/annotation/s1`.) `ET.fromstring` parses
+the text into a tree we can search.
+
+```python
+def orbit_state_vectors(root):
+    for o in root.findall("generalAnnotation/orbitList/orbit"):
+        rows.append({"time": _time(o.findtext("time")),
+                     **{k: float(o.findtext(f"position/{k}")) for k in "xyz"},
+                     **{f"v{k}": float(o.findtext(f"velocity/{k}")) for k in "xyz"}})
+```
+`findall` takes a path of XML tags and returns every match. Each orbit record has a time,
+a position and a velocity (x, y, z, Earth-centred, in m and m/s), every 10 s.
+`**{...}` unpacks a small dictionary into the row, so the row gets keys x, y, z, vx, vy, vz.
+
+```python
+def satellite_speed(root, when):
+    t = _seconds(orb["time"], when)
+    v = [np.interp(0.0, t, orb[c]) for c in ("vx", "vy", "vz")]
+    return float(np.linalg.norm(v))
+```
+Times are turned into seconds **relative to `when`**, so "the value at `when`" is
+`np.interp(0.0, …)`: linear interpolation of each component at time zero. `norm` is the vector
+length √(vx²+vy²+vz²): about 7,590 m/s.
+
+```python
+def geolocation_grid(root):
+    ... "azimuth_time", "slant_range_time", "line", "pixel", "lat", "lon", "incidence"
+```
+The **tie points**: ~210 spots on a regular grid across the image, each telling when it was
+imaged (azimuth time), how far it was (slant-range time) and the incidence angle there.
+
+```python
+def azimuth_fm_rate(root, when, slant_range_time):
+    best = min(recs, key=lambda r: abs((_time(r.findtext("azimuthTime")) - when).total_seconds()))
+    t0 = float(best.findtext("t0"))
+    coeffs = [float(c) for c in best.findtext("azimuthFmRatePolynomial").split()]
+    dt = np.asarray(slant_range_time) - t0
+    return sum(c * dt**i for i, c in enumerate(coeffs))
+```
+`min(..., key=...)` picks the FM-rate record closest in time. Each record is a polynomial
+c₀ + c₁·dt + c₂·dt² in range time. `enumerate` gives (power, coefficient) pairs. Only used as a cross-check.
+
+```python
+class SceneGeometry:
+    def __init__(self, safe_zip, crs="EPSG:32633", pol="vv"):
+        root = load_annotation(safe_zip, pol)
+        self.platform_heading = float(root.findtext(info + "platformHeading"))
+        self.wavelength = C / float(root.findtext(info + "radarFrequency"))
+        self.grid = geolocation_grid(root)
+        self.mid_time = self.t_ref + (self.grid["azimuth_time"].max() - self.t_ref) / 2
+        self.sat_speed = satellite_speed(root, self.mid_time)
+        ...
+        x, y = self._to_map.transform(self.grid["lon"].values, self.grid["lat"].values)
+        self._interp = LinearNDInterpolator(np.column_stack([x, y]), values)
+```
+A **class** bundles data with the functions that use it. `__init__` runs once per scene:
+it reads everything, projects the tie points to UTM (the same grid as our images), and builds a
+`LinearNDInterpolator`. That splits the scattered tie points into triangles and interpolates
+linearly inside each one, for three values at once: azimuth time, slant-range time, incidence.
+Wavelength = c / frequency = 5.55 cm (C-band).
+
+```python
+    def at(self, x, y, step=500.0):
+        v = self._interp(x, y)
+        gx = (self._interp(x + step, y) - self._interp(x - step, y)) / (2 * step)
+        gy = (self._interp(x, y + step) - self._interp(x, y - step)) / (2 * step)
+        heading = np.degrees(np.arctan2(gx[:, 0], gy[:, 0]))
+        range_bearing = np.degrees(np.arctan2(gx[:, 1], gy[:, 1]))
+        ground_speed = 1.0 / np.hypot(gx[:, 0], gy[:, 0])
+```
+The geometry at any map point. The clever part is the **flight direction**: instead of trusting
+`platformHeading` (a true bearing, while our map is UTM), it uses the direction in which
+**azimuth time grows fastest**. That's the gradient, estimated with **central differences** 500 m
+either side. `arctan2(east, north)` turns it into a bearing in the map's own frame, so the ~2° UTM
+rotation is already included. The same trick on slant-range time gives the range direction
+(it comes out at heading + 90.1°, confirming the right-looking geometry).
+The gradient is in seconds per metre, so its inverse is metres per second: how fast the
+zero-Doppler line sweeps the ground (~6,760 m/s).
+
+## 18. `scripts/doppler_check.py`: does the shift match AIS?
+
+```python
+def ais_state(track, when):
+    st = shared_ais_state(track, when, TO_UTM, MAX_GAP)
+    if st is None or np.isnan(st["ve"]):
+        return None
+    st["ais_x"], st["ais_y"] = st.pop("x"), st.pop("y")
+    return st
+```
+The AIS interpolation at **this ship's own** imaging time is shared with the Doppler matcher:
+it lives in `messina.doppler_match.ais_state` (explained in §19) and is imported here under the name
+`shared_ais_state`. This wrapper skips ships without a usable speed and course, since the check needs v_r.
+It also renames x, y to `ais_x`, `ais_y`: `dict.pop` removes a key and returns its value.
+(Moving the function changed none of the 289 rows of `doppler_check.csv`.)
+
+```python
+def scene_rows(scene, dets):
+    geom = SceneGeometry(SAFE_DIR / f"{scene}.SAFE.zip")
+    m = dets[(dets["scene"] == scene) & dets["mmsi"].notna()]
+    g = geom.at(m["x"].values, m["y"].values)
+    ais = pd.read_parquet(AIS_DIR / f"aisdk-{day}.parquet", columns=[...])
+    ais = ais[... time window ... & ais["mmsi"].isin(m["mmsi"].astype("int64"))]
+    tracks = dict(tuple(ais.groupby("mmsi")))
+```
+Per scene: geometry at every **matched** detection (those with an MMSI), then the day's AIS,
+cut down to a time window and to the ships we need. `dict(tuple(groupby))` makes a lookup
+{mmsi: that ship's reports}. Reading only 6 columns of the parquet file keeps it fast.
+
+```python
+        for (_, d), (_, gi) in zip(m.iterrows(), g.iterrows()):
+```
+Walks the detections and their geometry rows side by side. Each row saved in the table has
+scene, mmsi, type, the detection and AIS positions, velocity, R, V, θ, heading and
+`dt_mid_s` (seconds from the scene's middle).
+
+```python
+def bootstrap_theilsen(x, y, n=2000, seed=0):
+    rng = np.random.default_rng(seed)
+    for _ in range(n):
+        i = rng.integers(0, len(x), len(x))
+        s, c, *_ = stats.theilslopes(y[i], x[i])
+```
+The **bootstrap** (math §20): `integers` draws N indices with repeats, i.e. a resampled data set.
+Refit 2,000 times and the 2.5th–97.5th percentiles are the 95% interval. The fixed `seed` makes
+the numbers repeatable. `s, c, *_` keeps the first two outputs and drops the rest.
+
+```python
+def robust_z(r):
+    mad = 1.4826 * np.median(np.abs(r - med))
+    return (r - med) / mad
+```
+How unusual each residual is, using the median and the MAD instead of mean and standard deviation,
+so the outliers we are looking for don't inflate the yardstick.
+
+```python
+    t["dx"], t["dy"] = t["det_x"] - t["ais_x"], t["det_y"] - t["ais_y"]
+    t["obs_az"], t["obs_rg"] = decompose_offset(t["dx"], t["dy"], t["heading"])
+    t["vr_ais"] = radial_velocity(t["ve"], t["vn"], t["heading"], t["theta"])
+    t["pred_az"] = predicted_azimuth_shift(t["vr_ais"], t["R"], t["V"])
+    t["vr_sar"] = radial_velocity_from_shift(t["obs_az"], t["R"], t["V"])
+    t["resid_az"] = t["obs_az"] - t["pred_az"]
+    t["outlier"] = np.abs(robust_z(t["resid_az"].values)) > OUTLIER_Z
+```
+The heart of the check, one column per step, for all 289 pairs at once: offset, split into
+along-/across-track, the AIS radial speed, the shift it predicts, the radial speed the
+**image** implies, the leftover, and the outlier flag. Saved to `data/processed/doppler_check.csv`.
+
+```python
+    slope, icpt, lo, hi = stats.theilslopes(y, x)
+    sig_rg = 1.4826 * np.median(np.abs(g["obs_rg"] - g["obs_rg"].median()))
+    k = (t["V"] / t["R"]).median()
+```
+The statistics printed: Theil–Sen fit, Pearson (straight-line) and Spearman (rank) correlations,
+RMSE of v_r, the spread of the range **control**, and the precision floor: a distance error
+times `k` = V/R gives a speed error (10 m → 0.09 m/s).
+
+`plots` draws the three figures in `outputs/`: observed vs predicted shift with the 1:1 line
+(`doppler_predicted_vs_observed.png`), SAR vs AIS radial speed (`doppler_speed_sar_vs_ais.png`),
+and the residual histogram next to the range control, plus residual vs speed
+(`doppler_residuals.png`). Outliers are orange crosses.
+The legend counts each group. Outliers that fall beyond the axis limits are clipped onto the edge
+(`.clip(-lim, lim)`, and `clip_on=False` so the marker isn't cut in half). The legend says how many, so no point
+silently disappears. Each figure is described in [`figures.md`](figures.md).
+Run with `python scripts/doppler_check.py` (about 4 s).
+
+## 19. `src/messina/doppler_match.py`: pairing detections with AIS, Doppler included
+
+The physics and statistics are in `math.md` §21. The old matcher (§6) stays in `detect.py`
+for comparison (`--matcher radius`).
+
+```python
+@dataclass
+class MatchParams:
+    sigma_az0: float = 25.0
+    ...
+    gate_prob: float = 0.999
+    apply_lag: bool = False
+
+    @property
+    def gate(self) -> float:
+        return float(chi2.ppf(self.gate_prob, df=2))
+```
+A **dataclass** is a class that mostly holds named values. Python writes `__init__` for it from
+the list of fields, with these defaults. The real values come from `configs/doppler_match.toml`,
+fitted by §20. `@property` makes `p.gate` look like a value but compute it: `chi2.ppf` is the inverse of the
+chi-square distribution, the d² that keeps 99.9% of correct pairs (13.8).
+
+```python
+    @classmethod
+    def from_toml(cls, path):
+        cfg = tomllib.load(fh)["match"]
+        names = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in cfg.items() if k in names})
+
+    def to_toml(self, path, header=""):
+        for k, v in asdict(self).items():
+            lines.append(f"{k} = {str(v).lower() if isinstance(v, bool) else repr(v)}")
+```
+`from_toml` builds the parameters from the `[match]` table of the config, ignoring unknown keys.
+A `@classmethod` receives the class (`cls`) instead of an object, so it can create one.
+`to_toml` writes them back. `asdict` turns the dataclass into a dict; booleans become TOML's
+`true`/`false`, numbers use `repr`.
+
+```python
+SOG_NOT_AVAILABLE = 102.2
+COG_NOT_AVAILABLE = 360.0
+
+def _clean(r):
+    if pd.isna(sog) or sog >= SOG_NOT_AVAILABLE: sog = np.nan
+    if pd.isna(cog) or cog >= COG_NOT_AVAILABLE: cog = np.nan
+```
+AIS has special values meaning "unknown": 102.3 knots and 360°. They are turned into NaN so they
+can never be taken for a real speed or course.
+
+```python
+def ais_state(track, when, to_map, max_gap=pd.Timedelta(minutes=5)):
+    before, after = track[track["timestamp"] <= when], track[track["timestamp"] >= when]
+    a, b = before.iloc[-1], after.iloc[0]
+    if when - a["timestamp"] > max_gap or b["timestamp"] - when > max_gap:
+        return None
+    f = 0.0 if span == 0 else (when - a["timestamp"]).total_seconds() / span
+    lat = a["lat"] + f * (b["lat"] - a["lat"])
+```
+Same linear interpolation as `ais_match.positions_at` (§5), but at **this ship's own**
+imaging time, not the scene's middle. Reports more than 5 min away are refused.
+
+```python
+    def vec(r):
+        sog, cog = _clean(r)
+        if np.isnan(sog) or np.isnan(cog):
+            return None
+        lon2, lat2, _ = GEOD.fwd(lon, lat, cog, 100.0)
+        x2, y2 = to_map.transform(lon2, lat2)
+        return sog * KNOT * (x2 - x) / 100.0, sog * KNOT * (y2 - y) / 100.0
+```
+Velocity **in the map grid**. `Geod.fwd` walks 100 m along the true course on the Earth's
+ellipsoid. Both points are projected to UTM, and the difference gives the direction in grid
+coordinates, so the ~2° grid rotation is handled without working it out by hand.
+
+```python
+    va, vb = va or vb, vb or va
+    if va is None:
+        sogs = [s for s in (_clean(a)[0], _clean(b)[0]) if not np.isnan(s)]
+        ve = vn = np.nan
+        sog, cog = (float(np.mean(sogs)) if sogs else np.nan), np.nan
+    else:
+        ve, vn = va[0] + f * (vb[0] - va[0]), va[1] + f * (vb[1] - va[1])
+```
+If one report has no speed or course, the other is used for both (`x or y` gives y when x is `None`).
+If neither has both, the velocity is NaN, but a speed alone is still kept: it limits how big the
+shift can be. Velocities are interpolated as **vectors**, so courses of 359° and 1° average to north, not south.
+
+```python
+def ship_states(ships, ais, geom, max_gap=...):
+    t0 = geom.at(ships["x"].values, ships["y"].values)["azimuth_time"]
+    tracks = dict(tuple(near.groupby("mmsi")))
+    for (_, s), when in zip(ships.iterrows(), t0):
+        st = None if pd.isna(when) else ais_state(tracks.get(s["mmsi"]), when, to_map, max_gap)
+        if st is None:
+            st = {"x": s["x"], "y": s["y"], "ve": np.nan, "vn": np.nan, "sog": s.get("sog", np.nan), ...}
+```
+For every AIS ship of the labels file (its position at the scene's middle), look up **when** the
+radar imaged that spot (`geom.at`, §17), then re-interpolate its AIS track at that moment. Ships
+whose track can't be interpolated keep their mid-scene position with no velocity, so they get the
+wide no-course gate instead of disappearing. `tracks.get` returns `None` for a ship with no reports.
+
+```python
+    g = geom.at(out["x"].values, out["y"].values)
+    out["R"], out["V"] = g["slant_range"].values, geom.sat_speed
+    out["theta"], out["heading"] = g["incidence"].values, g["heading"].values
+    return out[np.isfinite(out["R"]) & np.isfinite(out["heading"])]
+```
+The geometry at each ship's own position: slant range, satellite speed, incidence, and the local
+flight direction in the map frame. Ships outside the image's geolocation grid (NaN) are dropped.
+
+```python
+def predict(states, p):
+    ae, an = azimuth_unit(s["heading"].values)
+    re, rn = range_unit(s["heading"].values)
+    has_v = np.isfinite(s["ve"].values) & np.isfinite(s["vn"].values)
+    ve, vn = np.where(has_v, s["ve"], 0.0), np.where(has_v, s["vn"], 0.0)
+    v_az, v_rg = ve * ae + vn * an, ve * re + vn * rn
+    k = s["R"].values / s["V"].values
+    shift = -k * v_rg * sin_t
+```
+For all ships at once: the two unit vectors, the velocity split into along- and across-track
+parts (dot products), and the Doppler shift −(R/V)·v_r with v_r = v_rg·sin θ (§16, §20).
+`np.where(cond, a, b)` picks a where cond is true, else b: unknown velocities are set to 0 here
+and handled separately below.
+
+```python
+    lag = p.lag_s if p.apply_lag else 0.0
+    var_lag = p.sigma_lag_s**2 + (0.0 if p.apply_lag else p.lag_s**2)
+    d_az = shift + p.bias_az + lag * v_az
+    d_rg = p.bias_rg + lag * v_rg
+```
+The predicted offset from the AIS point, along and across the track. If the lag is not corrected,
+its mean size is added to the uncertainty instead (math §21).
+
+```python
+    speed = np.hypot(ve, vn)
+    cos2 = np.where(speed > 0, (v_rg / np.where(speed > 0, speed, 1.0))**2, 1.0)
+    var_vr = sin_t**2 * (cos2 * (p.sigma_sog_kn * KNOT)**2
+                         + v_az**2 * np.radians(p.sigma_cog_deg)**2)
+    s_aa = p.sigma_az0**2 + k**2 * var_vr + var_lag * v_az**2
+    s_rr = p.sigma_rg0**2 + var_lag * v_rg**2
+    s_ar = var_lag * v_az * v_rg
+```
+The covariance, written out entry by entry. `cos2` is cos²α = (v_rg/speed)², and s·sin α is just v_az.
+The inner `np.where` avoids dividing by zero for ships standing still: for them the worst case cos²α = 1
+is used. `s_aa`, `s_rr` are the variances along and across, and `s_ar` is the covariance between them
+(from the lag spreading the position along the ship's own course).
+
+```python
+    vmax = np.where(np.isfinite(sog), sog, p.max_speed_kn) * KNOT
+    a = k * vmax * sin_t
+    s_aa = np.where(has_v, s_aa, p.sigma_az0**2 + a**2 / 3 + var_lag * vmax**2)
+```
+No velocity: the shift lies somewhere in ±a, where a uses the reported speed (or 30 kn). The
+variance of a uniform spread over ±a is a²/3. The predicted shift is set to 0 (just the biases).
+
+```python
+    return pd.DataFrame({"px": s["x"].values + d_az * ae + d_rg * re, ...})
+```
+The predicted map position = AIS point + along-track part × along unit vector + across part × across unit vector.
+
+```python
+def mahalanobis2(dx, dy, pr):
+    a = dx * ae + dy * an
+    b = dx * re + dy * rn
+    det = s_aa * s_rr - s_ar**2
+    return (s_rr * a**2 - 2 * s_ar * a * b + s_aa * b**2) / det
+```
+`dx, dy` is a table with one row per detection and one column per ship. Each ship's vectors and
+variances are 1-D arrays, which NumPy **broadcasts** across the rows. So this one expression computes
+d² for every detection–ship pair at once. The formula is the inverse of the 2×2 covariance, written out.
+
+```python
+    cost = d2 + logdet[None, :]
+    cost = np.where(d2 <= p.gate, cost, big)
+    dummy = np.full((n, n), big)
+    np.fill_diagonal(dummy, p.gate)
+    rows, cols = linear_sum_assignment(np.hstack([cost, dummy]))
+```
+The heart of `match_ais_doppler`: cost = d² + ln(det Σ / det Σ₀), with pairs outside the gate made
+impossible (`big`). `np.hstack` glues the n×n "stay unpaired" block to the right of the cost matrix.
+Detection i's own dummy column costs exactly the gate; every other dummy is impossible.
+`linear_sum_assignment` (the Hungarian algorithm, §9) then gives each detection either a ship or its
+dummy, whichever makes the total cost smallest. `[None, :]` turns the per-ship array into one row,
+so it is added to every detection's row.
+
+```python
+    for r, c in zip(rows, cols):
+        if c >= len(states) or cost[r, c] >= big:
+            continue
+        out.loc[out.index[r], [...]] = [s["mmsi"], ..., float(np.hypot(dx[r, c], dy[r, c])),
+                                        float(d2[r, c]), float(pr["shift_az"].iloc[c])]
+```
+Column numbers from `len(states)` on are dummies: those detections stay unpaired. The others get
+the ship's label plus three diagnostics: `match_resid` (distance to the predicted position),
+`match_d2`, and `pred_shift`. `match_dist` is still the distance to the raw AIS point, as before.
+
+```python
+def neg_log_likelihood(pairs, p):
+    st = pairs.assign(x=0.0, y=0.0)
+    pr = predict(st, p)
+    d2 = mahalanobis2(pairs["dx"].values - pr["px"].values, pairs["dy"].values - pr["py"].values, pr)
+    return float(0.5 * np.sum(d2 + logdet + 2 * np.log(2 * np.pi)))
+```
+For the fit: put every ship's AIS point at (0, 0), so `px, py` is the predicted *offset*, and
+compare it with the observed offset `dx, dy` (detection − AIS) of correct pairs. The sum is
+−log L of a 2-D Gaussian (math §21). It reuses `predict` and `mahalanobis2`, so the fit and the
+matcher can never use different models.
+
+```python
+def fit_noise_model(pairs, base=None, fix=None):
+    free = [n for n in _FREE if n not in fix]
+    def unpack(z):
+        vals = {n: (np.exp(np.clip(v, -8, 8)) if n in _LOG else v) for n, v in zip(free, z)}
+        return MatchParams(**{**asdict(base), **fix, **vals, "apply_lag": True})
+    for _ in range(10):
+        res = minimize(lambda z: neg_log_likelihood(pairs, unpack(z)), z0, method="Nelder-Mead", ...)
+        if best is not None and best.fun - res.fun < 1e-3:
+            break
+        best, z0 = res, res.x
+```
+The optimiser works on a plain list of numbers `z`; `unpack` turns it back into parameters.
+- Sigmas are optimised as their **logarithm** and turned back with `exp`, so they can never go negative.
+  `clip` keeps them between e⁻⁸ and e⁸ so a wild step can't overflow.
+- `{**a, **b}` merges dicts, the later ones winning: defaults, then fixed values, then the free ones.
+- **Nelder–Mead** searches without derivatives by moving a small simplex (7 points in 6 dimensions) downhill.
+  It can stall, so it is restarted from the best point until −log L improves by less than 0.001.
+  (The first version without restarts gave values outside their own bootstrap intervals.)
+
+## 20. `scripts/calibrate_matcher.py`: fit the noise model, write the config
+
+```python
+pairs = t[~t["outlier"]].reset_index(drop=True)
+base = MatchParams(sigma_cog_deg=SIGMA_COG_DEG, sigma_sog_kn=SIGMA_SOG_KN)
+fix = {"sigma_cog_deg": SIGMA_COG_DEG}
+fit, nll = fit_noise_model(pairs, base, fix)
+fit0, nll0 = fit_noise_model(pairs, base, {**fix, "lag_s": 0.0})
+lr = 2 * (nll0 - nll)
+```
+Fits the 278 correct pairs from `doppler_check.csv` twice: once freely, once with the lag forced to 0.
+`lr` is the likelihood-ratio statistic, and `chi2.sf(lr, 1)` its p-value (`sf` = 1 − cdf, the chance of
+a value this big if the lag were not real). The course error is fixed: the data can't separate it from the lag spread.
+
+```python
+for _ in range(args.boot):
+    i = rng.integers(0, len(pairs), len(pairs))
+    b, _ = fit_noise_model(pairs.iloc[i].reset_index(drop=True), fit, fix)
+```
+The bootstrap (§20): refit on resampled pairs, starting from the best fit so each refit is quick.
+100 refits take about a minute.
+
+```python
+out = replace(fit, apply_lag=False, **{k: round(float(getattr(fit, k)), 3) for k in REPORT})
+out.to_toml(CONFIG, header=...)
+```
+`dataclasses.replace` copies the fitted parameters with some fields changed: the lag correction
+switched off (the default decided in §21), and values rounded to plain floats. They are written to
+`configs/doppler_match.toml`, with a header saying where they came from. Run it again whenever
+`doppler_check.csv` changes (e.g. after re-processing all scenes).
+
+## 21. `scripts/compare_matchers.py`: old vs new matcher on the processed images
+
+```python
+def open_sea(ships, scene):
+    with rasterio.open(S1 / f"{scene}_vv_db.tif") as img:
+        valid = np.array([np.isfinite(v[0]) for v in img.sample(xy)])
+    with rasterio.open(S1 / "sea_mask.tif") as m:
+        sea = np.array([v[0] == 1 for v in m.sample(xy)])
+```
+The same "open sea" rule as `detect_ships.py`: inside the shared sea mask and on a valid pixel of
+this image. `sample` reads just the pixels under the given (x, y) points instead of the whole 270 MB image.
+
+```python
+    old = allv[allv["scene"] == scene].reset_index(drop=True)
+    new, lag, states = scene_compare(scene, old, params)
+    new.to_csv(OUT_DIR / f"{scene}.csv", index=False)
+```
+The detections are those already in `detections_all.csv`: nothing is detected again, so old and
+new differ **only** in the pairing. `scene_compare` drops the old pairing columns and pairs again,
+once without and once with the lag correction. The new pairing goes to
+`data/processed/labels_doppler/<scene>.csv`; the existing labels and detections are not touched.
+
+```python
+    po = set(zip(old.loc[o, "scene"], old.loc[o, "det_id"], old.loc[o, "mmsi"]))
+    pn = set(zip(...))
+    kept = po & pn
+    moved = {k for k in ship_o if k in ship_n and ship_o[k] != ship_n[k]}
+    other_ship = {k for k in det_o if k in det_n and det_o[k] != det_n[k]}
+```
+Pairs are compared as **sets** of (scene, detection number, ship). `&` is the set intersection:
+pairs in both. Two different kinds of re-pairing are counted. A **ship** can move to another
+detection (`ship_o` maps (scene, ship) → detection). A **detection** can get another ship
+(`det_o` maps (scene, detection) → ship). The first counts as the same label on a different blob;
+the second is a label change.
+
+```python
+    tr_o = training_rows(old).set_index(["scene", "det_id"])
+    both = tr_o.index.intersection(tr_n.index)
+    cls_change = (tr_o.loc[both, "cls"] != tr_n.loc[both, "cls"]).sum()
+```
+What the CNN would see: `training_rows` (§12) keeps the paired, non-static detections with a length
+and gives each a class. Rows present in both versions are compared class by class; the rest are rows
+that leave or join the training set.
+
+`plot` draws `outputs/matcher_comparison.png` (described in [`figures.md`](figures.md)):
+- **Left**: three histograms of the residual distance.
+- **Right**: the ship that moved to another detection with the biggest predicted shift (`pick_example`).
+  It shows the AIS point, the arrow to the prediction, both detections, and the 99.9% gate ellipse.
+  The ellipse's covariance is rotated from (along, across) into map coordinates with M Σ Mᵀ (M has the
+  two unit vectors as columns). `eigh` gives its axes, whose lengths are √eigenvalue × √gate.

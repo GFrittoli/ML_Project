@@ -6,6 +6,14 @@ Needs the outputs of scripts/overlay_ais.py for the same scene:
 Example:
     python scripts/detect_ships.py S1C_IW_GRDH_1SDV_20261120T052338_..._A7AB
 Writes data/processed/detections/<scene>.csv and outputs/<scene>_detections.png
+
+Pairing with AIS (--matcher):
+    doppler (default)  Doppler-aware matcher (src/messina/doppler_match.py): each
+                       AIS position is moved by its predicted along-track shift
+                       and pairs are gated by a Mahalanobis distance. Also reads
+                       the SAFE zip's annotation (geometry), the day's AIS file
+                       and configs/doppler_match.toml.
+    radius             the old rule: nearest AIS ship within --max-dist metres.
 """
 
 import argparse
@@ -25,6 +33,9 @@ import rasterio  # noqa: E402
 from messina.detect import (  # noqa: E402
     cfar, db_to_linear, group_detections, match_ais, sea_mask, unmatched_ais,
 )
+from messina.dma_ais import load_config  # noqa: E402
+from messina.doppler_match import MatchParams, match_ais_doppler, ship_states  # noqa: E402
+from messina.s1_geometry import SceneGeometry  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 log = logging.getLogger("detect_ships")
@@ -35,7 +46,10 @@ def main() -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("scene")
     parser.add_argument("--k", type=float, default=12.0, help="CFAR threshold in std devs")
-    parser.add_argument("--max-dist", type=float, default=1000.0, help="AIS match radius (m)")
+    parser.add_argument("--matcher", choices=["doppler", "radius"], default="doppler",
+                        help="how to pair detections with AIS (default: doppler)")
+    parser.add_argument("--max-dist", type=float, default=1000.0,
+                        help="AIS match radius (m), --matcher radius only")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
 
@@ -74,12 +88,24 @@ def main() -> int:
     ships.loc[inside, "on_open_sea"] = sea[np.array(rows)[inside], np.array(cols)[inside]]
     sea_ships = ships[ships["on_open_sea"]]
 
-    matched = match_ais(dets, sea_ships, max_dist=args.max_dist)
+    if args.matcher == "doppler":
+        params = MatchParams.from_toml(PROJECT_ROOT / "configs/doppler_match.toml")
+        geom = SceneGeometry(PROJECT_ROOT / f"data/raw/s1/{args.scene}.SAFE.zip")
+        ais_dir = PROJECT_ROOT / load_config(PROJECT_ROOT / "configs/dma_ais.toml")["output"]["processed_dir"]
+        ais = pd.read_parquet(ais_dir / f"aisdk-{geom.mid_time:%Y-%m-%d}.parquet",
+                              columns=["timestamp", "mmsi", "lat", "lon", "sog", "cog"])
+        near = (ais["timestamp"] - geom.mid_time).abs() <= pd.Timedelta(minutes=6)
+        states = ship_states(sea_ships, ais[near], geom)
+        matched = match_ais_doppler(dets, states, params)
+        rule = f"Doppler-aware, gate {params.gate_prob:.1%}"
+    else:
+        matched = match_ais(dets, sea_ships, max_dist=args.max_dist)
+        rule = f"nearest within {args.max_dist:.0f} m"
     missed = unmatched_ais(matched, sea_ships)
     n_match = matched["mmsi"].notna().sum()
-    log.info("4. AIS pairing (<= %.0f m): %d detections matched, %d detections without AIS, "
+    log.info("4. AIS pairing (%s): %d detections matched, %d detections without AIS, "
              "%d of %d open-sea AIS ships not detected",
-             args.max_dist, n_match, len(matched) - n_match, len(missed), len(sea_ships))
+             rule, n_match, len(matched) - n_match, len(missed), len(sea_ships))
 
     out_csv = PROJECT_ROOT / f"data/processed/detections/{args.scene}.csv"
     out_csv.parent.mkdir(parents=True, exist_ok=True)
@@ -94,20 +120,24 @@ def main() -> int:
     step = 4  # plot at 40 m pixels to keep the figure light
     lo, hi = np.nanpercentile(db[::step, ::step], [2, 99.5])
     fig, ax = plt.subplots(figsize=(12, 13))
-    ext = (bounds.left, bounds.right, bounds.bottom, bounds.top)
-    ax.imshow(db[::step, ::step], cmap="gray", vmin=lo, vmax=hi, extent=ext)
+    ext = (bounds.left / 1e3, bounds.right / 1e3, bounds.bottom / 1e3, bounds.top / 1e3)
+    im = ax.imshow(db[::step, ::step], cmap="gray", vmin=lo, vmax=hi, extent=ext)
+    fig.colorbar(im, ax=ax, fraction=0.035, pad=0.02, label="VV backscatter σ0 (dB)")
     ax.imshow(np.where(sea[::step, ::step], np.nan, 1.0), cmap="Blues", alpha=0.25,
               extent=ext, vmin=0, vmax=2)
     m = matched["mmsi"].notna()
-    ax.scatter(matched.loc[m, "x"], matched.loc[m, "y"], s=70, facecolors="none",
+    ax.scatter(matched.loc[m, "x"] / 1e3, matched.loc[m, "y"] / 1e3, s=70, facecolors="none",
                edgecolors="lime", linewidths=1.3, label=f"detected + AIS ({m.sum()})")
-    ax.scatter(matched.loc[~m, "x"], matched.loc[~m, "y"], s=70, facecolors="none",
+    ax.scatter(matched.loc[~m, "x"] / 1e3, matched.loc[~m, "y"] / 1e3, s=70, facecolors="none",
                edgecolors="red", linewidths=1.3, label=f"detected, no AIS ({(~m).sum()})")
-    ax.scatter(missed["x"], missed["y"], s=50, marker="x", color="yellow",
+    ax.scatter(missed["x"] / 1e3, missed["y"] / 1e3, s=50, marker="x", color="yellow",
                linewidths=1.3, label=f"AIS, not detected ({len(missed)})")
+    ax.add_patch(plt.Rectangle((0, 0), 0, 0, color="tab:blue", alpha=0.25,
+                               label="masked land / coast (not searched)"))
     ax.legend(loc="upper right")
-    ax.set_title(f"Ship detection (CFAR k={args.k}) vs AIS - {args.scene[17:32]}\n"
-                 "blue tint = masked land / coast")
+    ax.set_xlabel("UTM 33N easting (km)")
+    ax.set_ylabel("UTM 33N northing (km)")
+    ax.set_title(f"Ship detection (CFAR k={args.k}) vs AIS, {args.scene[17:32]} UTC")
     out_png = PROJECT_ROOT / f"outputs/{args.scene}_detections.png"
     fig.savefig(out_png, dpi=120, bbox_inches="tight")
     print("Saved", out_png)

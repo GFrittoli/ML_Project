@@ -1,0 +1,20 @@
+# Doppler-aware AIS matcher (src/messina/doppler_match.py), see docs/math.md §21.
+# Written by scripts/calibrate_matcher.py from data/processed/doppler_check.csv:
+# maximum-likelihood fit on 1306 correct pairs, 11 images.
+# Mean AIS lag 3.80 s (95% CI 3.23-4.27), likelihood-ratio test vs no lag: 165.3 (p = 8e-38).
+# apply_lag is off by default (decided by scripts/compare_matchers.py).
+# sigma_cog_deg and sigma_sog_kn are fixed (not identifiable), the rest fitted.
+# gate_prob: 0.999 -> squared Mahalanobis gate 13.8 (chi-square, 2 dof).
+
+[match]
+sigma_az0 = 23.988
+sigma_rg0 = 62.364
+bias_az = 4.294
+bias_rg = -7.814
+lag_s = 3.796
+sigma_lag_s = 5.598
+sigma_cog_deg = 2.0
+sigma_sog_kn = 0.1
+gate_prob = 0.999
+max_speed_kn = 30.0
+apply_lag = false
