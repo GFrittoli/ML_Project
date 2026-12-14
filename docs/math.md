@@ -20,6 +20,8 @@ proportional to the **amplitude** *A* of the echo.
 
 **Intensity** is amplitude squared, *I = A²*. It's proportional to the echo's power.
 
+Note: our images store `20·log10(DN)` of the raw digital numbers, not calibrated σ0. The plots label the colour bar σ0 (dB) for readability; radiometric calibration (the annotation's calibration look-up table) is still to do and matters before comparing scenes, satellites or areas.
+
 ---
 
 ## 2. Decibels (dB)
@@ -231,7 +233,7 @@ $$\Delta x \approx -\frac{R}{V}\,v_r$$
 A ferry at 13 knots (6.7 m/s) moving mostly toward the radar can shift by
 **several hundred metres** along the flight direction. For our descending pass
 that's roughly north–south. That matches what we saw (median 125–140 m, up
-to ~400 m), and it's why we pair detections within **1 km** instead of trusting the AIS pixel.
+to ~400 m), which is why the first matcher paired detections within **1 km** of the AIS point. The Doppler-aware matcher (§21) now predicts the shift instead.
 
 The rule is derived and checked against 289 AIS-matched ships in §20 (slope 1.02).
 

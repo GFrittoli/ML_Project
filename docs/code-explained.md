@@ -5,7 +5,7 @@ This file walks through every module in `src/messina/` and every script in
 each block is followed by what it does and why.
 
 The math behind the logic (formulas, statistics, geometry) is in
-[`math.md`](math.md). For a shorter tour, see [`code-walkthrough.md`](code-walkthrough.md).
+[`math.md`](math.md). For the big-picture guided tour (what each file is for and why it was built that way), see the [ML_Project code walkthrough](https://claude.ai/artifact/T7v1vXKVtqttJp81w4huX6).
 
 **This file is updated every time code is added or changed.**
 
@@ -221,7 +221,9 @@ df = pd.concat(kept, ignore_index=True)
 df.to_parquet(dest, index=False)
 ```
 Glues the pieces into one table, numbers the rows 0..N again, and saves it as
-Parquet.
+Parquet. **Why Parquet and not CSV?** It is a compressed, typed, column-by-column format: the
+22 Nov day went from a 2.7 GB CSV to a 15 MB Parquet that loads in a fraction of a second and
+remembers that `timestamp` is a time and `length` a number.
 
 ### `scripts/fetch_dma_ais.py`
 
@@ -842,6 +844,143 @@ moving objects without AIS.
 
 ---
 
+## 9. `src/messina/ais_recorder.py` (parked, Messina live feed)
+
+**Why it's parked.** This was the first piece of code, built to record live AIS over the Strait of
+Messina from aisstream.io. It works, but aisstream.io has almost no receivers near the strait, so it
+records next to nothing there. That is why training uses the Danish archive (§1) instead. The recorder
+is kept because it works for any area with coverage. Run it with `python scripts/record_ais.py`
+(Ctrl+C to stop); its settings are in `configs/ais.toml` (§22).
+
+```python
+load_dotenv(project_root / ".env")
+api_key = os.environ.get("AISSTREAM_API_KEY", "").strip()
+if not api_key:
+    log.error("AISSTREAM_API_KEY is not set. Copy .env.example to .env ...")
+    return EXIT_MISSING_KEY
+```
+The API key is a **secret**: it is never written in code or config. `python-dotenv` copies the lines
+of `.env` into environment variables, and `.env` is in `.gitignore`, so it never reaches git. With no
+key, the program stops at once with exit code 2 and says how to fix it.
+
+```python
+handlers=[
+    logging.StreamHandler(),
+    logging.FileHandler(log_dir / "ais_recorder.log", encoding="utf-8"),
+],
+```
+Every log line goes to **two places**: the terminal and `logs/ais_recorder.log`. So a recording left
+running overnight can be checked the next morning.
+
+```python
+def build_subscription(api_key, cfg):
+    aoi = cfg["aoi"]
+    return {
+        "APIKey": api_key,
+        "BoundingBoxes": [
+            [[aoi["lat_min"], aoi["lon_min"]], [aoi["lat_max"], aoi["lon_max"]]]
+        ],
+        "FilterMessageTypes": list(cfg["stream"]["message_types"]),
+    }
+```
+Right after connecting, the server must receive (within 3 seconds) a JSON message with the key, the
+area and the message types wanted. aisstream wants each corner as **`[lat, lon]`**, the opposite of
+the (x = lon, y = lat) order used everywhere else (§2). It is easy to get backwards, so a test checks it.
+
+The key lines of the connection:
+
+```python
+async with websockets.connect(url, open_timeout=15) as ws:
+    await asyncio.wait_for(ws.send(json.dumps(subscription)), SUBSCRIBE_DEADLINE_S)
+    async for raw in ws:
+```
+`async`/`await` lets the program wait for network messages without freezing,
+while a second task prints status every 60 s. `async for` handles each message
+as it arrives.
+
+```python
+sleep_s = delay + random.uniform(0, delay / 2)
+await asyncio.sleep(sleep_s)
+delay = min(delay * 2, BACKOFF_MAX_S)
+```
+Exponential backoff with jitter: wait 1, 2, 4… s (max 60), plus a random extra.
+Doubling avoids hammering a struggling server. The random extra (*jitter*) stops many clients from
+reconnecting at the same instant.
+
+```python
+def reset_backoff() -> None:
+    nonlocal delay
+    delay = BACKOFF_START_S
+...
+await _stream_once(url, subscription, writer, stats, reset_backoff)
+```
+`_stream_once` calls `reset_backoff` for every message received, so once messages flow again the
+wait goes back to 1 s. `nonlocal` lets the small inner function change `delay`, a variable of the
+function around it.
+
+```python
+if isinstance(obj, dict) and "error" in obj and len(obj) <= 2:
+    if _is_invalid_key_error(msg):
+        raise InvalidApiKeyError(msg)
+...
+except InvalidApiKeyError as exc:
+    log.error("API key rejected by server (%s). Not retrying.", exc)
+    return EXIT_INVALID_KEY
+```
+A rejected key is the one error that is **not** retried: reconnecting would fail forever. The program
+stops with exit code 3, so a script that starts it can tell "bad key" (3) from "no key" (2).
+
+```python
+record = {"received_utc": now.isoformat(), **obj}
+writer.write(record, now)
+```
+Every message is saved **untouched**, plus the time it arrived, as one JSON line (JSONL) in a daily
+file `data/raw/ais/YYYY-MM-DD.jsonl`. Raw data is never modified: parsing happens later, so a parsing
+bug can never destroy data.
+
+```python
+class _DailyWriter:
+    def write(self, record, now):
+        path = daily_path(self.out_dir, now)
+        if path != self.path:
+            self.close()
+            self._fh = open(path, "a", encoding="utf-8")
+        self._fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        self._fh.flush()
+```
+`daily_path` names the file by the **UTC** date, so when the date changes at UTC midnight the writer
+closes the old file and opens the next one (*rotation*). `"a"` appends, so a restart on the same day
+continues the same file. `flush()` pushes each line to disk at once, so a crash loses at most one message.
+
+---
+
+## 10. Tests (`tests/`)
+
+Each `test_*` function builds tiny fake data and `assert`s the result.
+Examples:
+- `test_filter_day_keeps_only_ships_in_aoi`: a 4-row fake zip. Only the 2 ships inside the box survive.
+- `test_interpolates_halfway`: reports at −10 s and +10 s. The position at 0 s must be exactly halfway.
+- `test_cfar_finds_both_ships_and_little_else`: a synthetic 400×400 image with land, speckle and 2 "ships". The detector must find exactly 2 objects.
+- `test_match_ais_one_to_one_with_distance_limit`: checks the Hungarian pairing beats the greedy "closest first" choice.
+- `test_turbine_seen_in_every_scene_is_static_ship_is_not`: a fake turbine (same spot in 4 images) is flagged, and a ship moving 800 m between images is not.
+- `test_cut_chip_centred_and_refuses_edges`: a bright pixel at (50, 50) must land in the middle of the chip. Chips that leave the image or contain empty (NaN) pixels are refused.
+- `test_normalise_removes_sea_level`: the same chip made 7 dB brighter (a windier day) must give exactly the same normalised chip.
+- `test_shipnet_output_shapes`: 5 fake chips in, 5×4 class scores and 5 lengths out.
+- `test_augment_keeps_pixel_values`: rotating or mirroring moves pixels around but never changes them.
+- `tests/test_doppler.py` (§16): a satellite flying north with a ship sailing west at 1 m/s and 30° incidence must give v_r = −0.5 m/s and a forward shift of R/V × 0.5; predict → invert gives back the same v_r; a still ship and a ship sailing parallel to the track give zero; the FM-rate form equals −R v_r / V.
+- `tests/test_doppler_match.py` (§19): a 15 kn ship whose Doppler shift puts it nearer a moored ship's AIS point. The old matcher pairs it with the moored ship, the new one with the right ship. A still ship isn't shifted. A ship with speed (12 kn) but no course could be shifted up to ±400 m. It gets a gate ±850 m along the track (σ = 230 m) but only ±87 m across it, so a detection 350 m along is accepted and one 350 m across is not. A detection 2 km from everything stays unpaired (and the gate is 13.8). AIS "not available" codes (102.3 kn, 360°) give no velocity. The likelihood fit recovers known lag, biases and sigmas from 400 simulated pairs.
+- `tests/test_ais_recorder.py` (§9): config loading, the subscription format and its `[lat, lon]` order, and the daily file name at the UTC-midnight boundary and across time zones.
+
+`monkeypatch` (in `test_fetch_all_paginates`) temporarily swaps the real
+internet call for a fake one, so the test runs offline in milliseconds.
+`tmp_path` is a pytest *fixture*: a fresh temporary folder for each test, so tests never touch the real `data/`.
+
+Run them all with `conda activate messina` and then `python -m pytest -v tests/`.
+**Why tests matter here:** a wrong filter would silently produce bad labels, and bad labels quietly
+ruin a model. A 4-row fake file proves the logic in milliseconds without downloading 570 MB.
+
+---
+
 ## 11. `scripts/keep_awake.sh`: don't let the laptop sleep during long jobs
 
 ```bash
@@ -887,49 +1026,6 @@ Check it's active: `systemd-inhibit --list` and `gnome-session-inhibit -l`
 but `gnome-session-inhibit` tried to read the *other* tool's options
 (`--what=...`) as its own and refused to start. That's why it now runs separately
 in the background.
-
----
-
-## 9. `src/messina/ais_recorder.py` (parked, Messina live feed)
-
-The short version is in `code-walkthrough.md` §2. The key lines:
-
-```python
-async with websockets.connect(url, open_timeout=15) as ws:
-    await asyncio.wait_for(ws.send(json.dumps(subscription)), SUBSCRIBE_DEADLINE_S)
-    async for raw in ws:
-```
-`async`/`await` lets the program wait for network messages without freezing,
-while a second task prints status every 60 s. `async for` handles each message
-as it arrives.
-
-```python
-sleep_s = delay + random.uniform(0, delay / 2)
-await asyncio.sleep(sleep_s)
-delay = min(delay * 2, BACKOFF_MAX_S)
-```
-Exponential backoff with jitter: wait 1, 2, 4… s (max 60), plus a random extra.
-
----
-
-## 10. Tests (`tests/`)
-
-Each `test_*` function builds tiny fake data and `assert`s the result.
-Examples:
-- `test_filter_day_keeps_only_ships_in_aoi`: a 4-row fake zip. Only the 2 ships inside the box survive.
-- `test_interpolates_halfway`: reports at −10 s and +10 s. The position at 0 s must be exactly halfway.
-- `test_cfar_finds_both_ships_and_little_else`: a synthetic 400×400 image with land, speckle and 2 "ships". The detector must find exactly 2 objects.
-- `test_match_ais_one_to_one_with_distance_limit`: checks the Hungarian pairing beats the greedy "closest first" choice.
-- `test_turbine_seen_in_every_scene_is_static_ship_is_not`: a fake turbine (same spot in 4 images) is flagged, and a ship moving 800 m between images is not.
-- `test_cut_chip_centred_and_refuses_edges`: a bright pixel at (50, 50) must land in the middle of the chip. Chips that leave the image or contain empty (NaN) pixels are refused.
-- `test_normalise_removes_sea_level`: the same chip made 7 dB brighter (a windier day) must give exactly the same normalised chip.
-- `test_shipnet_output_shapes`: 5 fake chips in, 5×4 class scores and 5 lengths out.
-- `test_augment_keeps_pixel_values`: rotating or mirroring moves pixels around but never changes them.
-- `tests/test_doppler.py` (§16): a satellite flying north with a ship sailing west at 1 m/s and 30° incidence must give v_r = −0.5 m/s and a forward shift of R/V × 0.5; predict → invert gives back the same v_r; a still ship and a ship sailing parallel to the track give zero; the FM-rate form equals −R v_r / V.
-- `tests/test_doppler_match.py` (§19): a 15 kn ship whose Doppler shift puts it nearer a moored ship's AIS point. The old matcher pairs it with the moored ship, the new one with the right ship. A still ship isn't shifted. A ship with speed (12 kn) but no course could be shifted up to ±400 m. It gets a gate ±850 m along the track (σ = 230 m) but only ±87 m across it, so a detection 350 m along is accepted and one 350 m across is not. A detection 2 km from everything stays unpaired (and the gate is 13.8). AIS "not available" codes (102.3 kn, 360°) give no velocity. The likelihood fit recovers known lag, biases and sigmas from 400 simulated pairs.
-
-`monkeypatch` (in `test_fetch_all_paginates`) temporarily swaps the real
-internet call for a fake one, so the test runs offline in milliseconds.
 
 ---
 
@@ -1729,3 +1825,172 @@ that leave or join the training set.
   It shows the AIS point, the arrow to the prediction, both detections, and the 99.9% gate ellipse.
   The ellipse's covariance is rotated from (along, across) into map coordinates with M Σ Mᵀ (M has the
   two unit vectors as columns). `eigh` gives its axes, whose lengths are √eigenvalue × √gate.
+
+## 22. Project setup files
+
+### The layout, and the rule behind it
+
+| Folder | What lives there | In git? |
+|---|---|---|
+| `src/messina/` | the reusable Python package (the real logic) | yes |
+| `scripts/` | small command-line entry points that call the package | yes |
+| `configs/` | settings in TOML files (areas, URLs, folders, fitted parameters) | yes |
+| `tests/` | automated tests run with `pytest` | yes |
+| `docs/` | this file, `math.md`, `figures.md` | yes |
+| `data/`, `outputs/`, `models/` | downloads, processed data, figures, trained weights | **no** (too big, re-creatable) |
+| `logs/` | log files written while programs run | no |
+| `.env` | your secret keys and passwords | **no, never** |
+
+**Design rule used everywhere:** logic in `src/`, settings in `configs/`, thin scripts in `scripts/`.
+To change the area of interest you edit a TOML file, not code, and the same functions can be reused
+from notebooks.
+
+### `environment.yml` and `environment.lock.yml`
+
+```yaml
+name: messina
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - numpy
+  ...
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu128
+      - torch==2.15.0
+      - torchvision==0.29.2
+```
+`environment.yml` is the **recipe**: the packages the project needs, mostly without versions, so
+`conda env create -f environment.yml` gets current ones. PyTorch comes from pip, pointed at the
+PyTorch index for CUDA builds. Torch and torchvision are **pinned** (`==`): the first install pulled a
+different CUDA build than the index suggested, which showed that an unpinned line can give a different
+environment next time.
+
+`environment.lock.yml` is the **snapshot**: `conda env export --no-builds` wrote the exact version of
+every installed package (conda and pip). The recipe says what we want; the lock says what we had
+when it worked, so the environment can be rebuilt identically.
+
+### `pyproject.toml`
+
+```toml
+[project]
+name = "messina"
+requires-python = ">=3.11"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+```
+Makes `src/messina` an installable package (the *src layout*: the code sits in `src/`, not at the top
+of the repo). `pip install -e .` installs it in **editable** mode: Python is told where the folder is
+instead of copying it, so code edits take effect at once and every script can `import messina`.
+
+### `.gitignore`
+
+```text
+data/
+.env
+outputs/
+models/
+logs/
+*.tif
+*.SAFE/
+__pycache__/
+...
+```
+Files git must never track: data, figures, model weights and logs (big and re-creatable), satellite
+files, Python caches, editor swap files, and above all `.env`.
+
+### `.env.example`
+
+```text
+AISSTREAM_API_KEY=
+CDSE_USERNAME=
+CDSE_PASSWORD=
+```
+A template that lists **which** secrets exist, with no values. Copy it to `.env` and fill it in.
+`.env.example` is in git; `.env` is not. The aisstream key is read by the recorder (§9); the
+Copernicus login by the image downloader (§3).
+
+### `configs/dma_ais.toml`
+
+```toml
+[source]
+base_url = "http://aisdata.ais.dk.s3.eu-central-1.amazonaws.com"
+
+[aoi]
+lat_min = 55.30
+lat_max = 56.30
+lon_min = 12.20
+lon_max = 13.10
+
+[output]
+raw_dir = "data/raw/dma_ais"
+processed_dir = "data/processed/dma_ais"
+```
+Where the Danish AIS archive lives, the Øresund box (55.3–56.3 °N, 12.2–13.1 °E), and where to put
+the zips and Parquet files. The same `[aoi]` box is used to search for satellite images (§2) and to
+crop them (§4). Change the area here.
+
+### `configs/ais.toml`
+
+```toml
+[aoi]
+lat_min = 37.80
+lat_max = 38.40
+lon_min = 15.30
+lon_max = 15.80
+
+[stream]
+url = "wss://stream.aisstream.io/v0/stream"
+message_types = ["PositionReport", "StandardClassBPositionReport",
+                 "ExtendedClassBPositionReport", "ShipStaticData", "StaticDataReport"]
+
+[output]
+dir = "data/raw/ais"
+```
+The live recorder's settings (§9): the Strait of Messina box, the websocket address, and which AIS
+messages to ask for. Position reports give where a ship is; `ShipStaticData` (class A) and
+`StaticDataReport` (class B, small boats) give its name, type and size.
+
+### `configs/doppler_match.toml`
+
+The noise model of the Doppler-aware matcher (§19): position noise, biases, AIS lag, gate.
+It is **written by `scripts/calibrate_matcher.py`** (§20), with a header saying which data it was
+fitted on. Don't edit it by hand: re-run the calibration instead, so the numbers always match the data.
+
+### `scripts/search_s1.py`
+
+```python
+aoi = load_config(args.config)["aoi"]
+df = search(aoi, args.start, args.end)
+df = df[df["aoi_coverage"] >= args.min_coverage].reset_index(drop=True)
+df.to_csv(out, index=False)
+```
+Example: `python scripts/search_s1.py 2026-10-01 2026-11-23 --min-coverage 0.9`. It takes the area
+from `configs/dma_ais.toml`, searches the catalogue (§2), keeps scenes covering at least the given
+fraction of the box, and saves `data/processed/s1_catalog.csv`, which `download_s1.py` reads (§3).
+`reset_index(drop=True)` renumbers the kept rows 0, 1, 2…
+
+### `scripts/record_ais.py`
+
+```python
+parser.add_argument("--config", default="configs/ais.toml")
+args = parser.parse_args()
+return record(args.config)
+```
+A thin wrapper: it reads an optional `--config` and calls `record` (§9). The exit code `record`
+returns (0, 2 or 3) goes back to the shell through `sys.exit`.
+
+### `scripts/setup_structure.sh`
+
+The one-off script that created the project skeleton on day one (`set -euo pipefail`, see §11, makes
+it stop at the first error). In order it:
+1. creates the folders (`src/messina`, `scripts`, `configs`, `data/raw`, `data/processed`, `tests`, `docs`…);
+2. writes `src/messina/__init__.py`, `pyproject.toml`, `.gitignore`, `.env.example` and a first `README.md` with heredocs (`cat > file <<'EOF' … EOF`);
+3. runs `pip install -e .` inside the `messina` conda environment (`conda run -n messina …`);
+4. reads the installed torch and torchvision versions and pins them in `environment.yml` with `sed`, then exports `environment.lock.yml`;
+5. runs `git init` and makes the first commit, but only if a git name and email are set.
+
+It is kept as a record of how the project was set up. Running it again would overwrite those files
+with their first versions, so don't.
+
