@@ -23,6 +23,7 @@ import pandas as pd
 import rasterio
 
 from straitwatch.chips import cut_chip, normalise_absolute, scene_date
+from straitwatch.splits import is_sealed
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
@@ -42,7 +43,7 @@ def main() -> int:
 
     dets = pd.read_csv(PROJECT_ROOT / "data/processed/detections_all.csv")
     dets["date"] = dets["scene"].map(scene_date)
-    dets = dets[~dets["date"].isin(DEFAULT_TEST + CAL)]
+    dets = dets[~dets["date"].isin(DEFAULT_TEST + CAL) & ~is_sealed(dets["date"])]
     with rasterio.open(PROJECT_ROOT / "data/processed/s1/sea_mask.tif") as src:
         sea = src.read(1) > 0
     sea_rc = np.argwhere(sea)

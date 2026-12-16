@@ -44,6 +44,7 @@ from straitwatch.dark import REASONS, ambiguity_offsets, explain, first_reason  
 from straitwatch.doppler import azimuth_unit, range_unit  # noqa: E402
 from straitwatch.features import features_from_abs_chips, ship_features  # noqa: E402
 from straitwatch.s1_geometry import SceneGeometry  # noqa: E402
+from straitwatch.splits import is_sealed  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
@@ -84,6 +85,8 @@ def main() -> int:
     args = parser.parse_args()
 
     dets = pd.read_csv(PROJECT_ROOT / "data/processed/detections_all.csv")
+    # Sealed test images (configs/splits.toml) are never scored here.
+    dets = dets[~is_sealed(dets["scene"].map(scene_date))]
     out = PROJECT_ROOT / "outputs/dark"
     out.mkdir(parents=True, exist_ok=True)
     rows, inj_rows, offsets, scene_info = [], [], [], {}

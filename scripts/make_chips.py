@@ -33,6 +33,7 @@ import pandas as pd  # noqa: E402
 import rasterio  # noqa: E402
 
 from straitwatch.areas import get_area  # noqa: E402
+from straitwatch.splits import is_sealed  # noqa: E402
 from straitwatch.chips import (CLASSES, cut_chip, measure_blob, normalise,  # noqa: E402
                                normalise_absolute, training_rows)
 
@@ -49,6 +50,9 @@ def main() -> int:
                         help="median: subtract each chip's median (relative brightness); "
                              "absolute: subtract a fixed sea level per polarisation (s0 only)")
     parser.add_argument("--out", default="chips.npz")
+    parser.add_argument("--sealed", action="store_true",
+                        help="cut ONLY the sealed test dates (for scripts/evaluate_test.py); "
+                             "without it they are always left out")
     parser.add_argument("--area", default="oresund",
                         help="strait: oresund (training) or a hold-out area from configs/dma_ais.toml")
     args = parser.parse_args()
@@ -60,6 +64,9 @@ def main() -> int:
     area = get_area(args.area)
     dets = pd.read_csv(area.detections_all)
     rows = training_rows(dets)
+    # Sealed test dates (configs/splits.toml) never go into a chips file used for training.
+    sealed = is_sealed(rows["date"])
+    rows = rows[sealed] if args.sealed else rows[~sealed]
     print(f"{len(rows)} AIS-paired, non-static detections")
 
     chips, meas, kept = [], [], []

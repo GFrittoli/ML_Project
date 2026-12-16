@@ -1,0 +1,42 @@
+# Data splits for straitwatch (evaluation protocol v1, docs/evaluation-protocol.md).
+# Every date is the UTC date of a Sentinel-1 image (YYYY-MM-DD, from the scene name).
+# Rules are written here BEFORE any score is computed on the new images; the git tag
+# protocol-v1 on the commit that adds this file is the pre-registration timestamp.
+#
+# Status: DRAFT until Gullo approves; then status = "frozen" and the commit is tagged.
+
+status = "draft"
+version = 1
+
+[oresund]
+# Fitting weights and self-supervised pretraining.
+# Rule: every image from Aug-Oct 2026 except the calibration dates, plus every image
+# from an ODD month of the Nov 2025 - Jul 2026 batch (Nov, Jan, Mar, May, Jul).
+train_rule = "2026-08..2026-10 minus calibration; odd months of 2025-11..2026-07"
+
+# Conformal thresholds / temperature scaling (unchanged).
+calibration = ["2026-10-14", "2026-10-15", "2026-10-19", "2026-10-21", "2026-10-26",
+               "2026-10-27", "2026-10-31"]
+
+# Every model, hyperparameter and threshold choice. Formerly called "test": all results
+# reported before protocol-v1 are VALIDATION results.
+validation = ["2026-11-01", "2026-11-02", "2026-11-07", "2026-11-08", "2026-11-12",
+              "2026-11-13", "2026-11-14", "2026-11-19", "2026-11-20"]
+
+# SEALED temporal test: every image of the Nov 2025 - Jul 2026 batch whose month is EVEN
+# (Dec 2025, Feb, Apr, Jun 2026). Chosen by calendar rule only (month parity: seasons
+# spread evenly over both halves), not by looking at any image or score.
+test_months = ["2025-12", "2026-02", "2026-04", "2026-06"]
+
+[great_belt]
+# SEALED spatial test: the Great Belt area ([holdout.great_belt] in dma_ais.toml), never
+# trained on. Same date rule as the temporal test (even months), so the Great Belt images
+# never share an acquisition with an Øresund training image. Images covering < 60% of
+# the area, or whose AIS day is missing, are excluded (rule fixed here, before looking).
+test_months = ["2025-12", "2026-02", "2026-04", "2026-06"]
+min_coverage = 0.6
+
+[matching]
+# Detection ground truth: a detection is a true positive if paired with an AIS ship by
+# the Doppler-aware matcher (configs/doppler_match.toml, frozen) within 200 m.
+max_dist_m = 200

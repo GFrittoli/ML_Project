@@ -36,6 +36,7 @@ import pandas as pd  # noqa: E402
 import rasterio  # noqa: E402
 
 from straitwatch.areas import get_area  # noqa: E402
+from straitwatch.splits import is_sealed  # noqa: E402
 from straitwatch.chips import scene_date  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +73,8 @@ def main() -> int:
     area = get_area(args.area)
 
     dets = pd.read_csv(area.detections_all)
+    # Sealed test images (configs/splits.toml) are never scored here.
+    dets = dets[~is_sealed(dets["scene"].map(scene_date))]
     dets = dets[~dets["static"].astype(bool)].copy()
     dets["tp"] = dets["mmsi"].notna()
     with rasterio.open(area.s1 / "sea_mask.tif") as m:
@@ -99,7 +102,7 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     result, curves = {}, {}
     for name, keep_d, keep_t in [("all images", dets["date"].notna(), truth["date"].notna()),
-                                 ("test dates", dets["date"].isin(DEFAULT_TEST),
+                                 ("validation dates", dets["date"].isin(DEFAULT_TEST),
                                   truth["date"].isin(DEFAULT_TEST))]:
         d, t = dets[keep_d], truth[keep_t]
         tp, fp = int(d["tp"].sum()), int((~d["tp"]).sum())

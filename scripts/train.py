@@ -1,10 +1,12 @@
 #!/usr/bin/env python
-"""Train ShipNet on the chips (several random seeds) and score it on dates it has never seen.
+"""Train ShipNet on the chips (several random seeds) and score it on VALIDATION dates.
 
 Reads data/processed/chips/<--chips> (from scripts/make_chips.py).
-The test set is every chip from --test-dates (whole images held out), so the
-score says how the model does on a new day, not on ships it already saw.
-The same test dates are used for every experiment, so runs can be compared.
+The validation set is every chip from --val-dates (whole images held out; default:
+the 9 November dates of configs/splits.toml). They were called "test" before the
+evaluation protocol (docs/evaluation-protocol.md): every score this script prints is a
+VALIDATION score, used to choose between models. The sealed test dates are refused here;
+only scripts/evaluate_test.py may score them, once.
 
 Each seed is one complete training from a different random start. Training
 noise shows up as the spread between seeds; test-set noise (only ~200 test
@@ -39,11 +41,12 @@ from torch import nn  # noqa: E402
 from straitwatch.chips import CLASSES, split_by_date  # noqa: E402
 from straitwatch.evaluate import baselines as simple_rules, confusion, scores_of, summarise  # noqa: E402
 from straitwatch.model import ResNetShip, ShipNet, augment, class_weights  # noqa: E402
+from straitwatch.splits import VALIDATION, assert_not_sealed  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-# All November images: 198 ships, the test set of run 2B onwards.
-DEFAULT_TEST = ["2026-11-01", "2026-11-02", "2026-11-07", "2026-11-08", "2026-11-12",
-                "2026-11-13", "2026-11-14", "2026-11-19", "2026-11-20"]
+# All November images: 198 ships. Called "test" from run 2B until protocol-v1; now the
+# VALIDATION set (configs/splits.toml). The old name is kept so other scripts still import it.
+DEFAULT_TEST = VALIDATION
 K = len(CLASSES)
 
 
@@ -134,7 +137,8 @@ def main() -> int:
                         help="starting learning rate; it then decreases smoothly to 0")
     parser.add_argument("--length-weight", type=float, default=1.0,
                         help="how much the length error counts next to the class error")
-    parser.add_argument("--test-dates", nargs="+", default=DEFAULT_TEST)
+    parser.add_argument("--val-dates", "--test-dates", dest="test_dates", nargs="+",
+                        default=DEFAULT_TEST, help="validation dates (old name: --test-dates)")
     parser.add_argument("--drop-dates", nargs="*", default=[],
                         help="dates left out completely (use the real test dates here "
                              "while tuning on validation dates passed as --test-dates)")
@@ -162,6 +166,7 @@ def main() -> int:
     X = d["X"] if d["X"].ndim == 4 else d["X"][:, None]       # (N, C, 64, 64)
     if args.channels is not None:
         X = X[:, args.channels]
+    assert_not_sealed(d["date"], f"chips file {args.chips}")
     test = split_by_date(d["date"], args.test_dates)
     if args.train_dates_frac < 1.0:
         # Learning curve: keep a random subset of the training DATES (whole images),
@@ -189,6 +194,7 @@ def main() -> int:
     if args.holdout:
         # Another strait: same layers, scalars standardised with the Øresund TRAINING numbers.
         h = np.load(PROJECT_ROOT / args.holdout)
+        assert_not_sealed(h["date"], f"hold-out chips {args.holdout}")
         Xho = torch.tensor(h["X"][:, args.channels] if args.channels is not None else h["X"])
         Sho = (torch.tensor((np.log(h["meas"]) - mu) / sd, dtype=torch.float32) if args.scalars
                else torch.zeros(len(Xho), 0))
@@ -265,7 +271,7 @@ def main() -> int:
                "confusion_all_seeds": conf.tolist(), "classes": CLASSES},
               open(out / "metrics.json", "w"), indent=1)
 
-    print(f"\nTEST [{args.tag}] ({len(y_te)} ships, {len(args.seeds)} seeds; "
+    print(f"\nVALIDATION [{args.tag}] ({len(y_te)} ships, {len(args.seeds)} seeds; "
           "mean ± seed sd [95% bootstrap interval])")
     fmt = {"accuracy": "{:.1%}", "balanced_accuracy": "{:.1%}", "macro_f1": "{:.3f}",
            "length_mae_median": "{:.1f} m"}
@@ -287,19 +293,19 @@ def main() -> int:
                  "(one point per epoch = one pass over the training chips)")
     ax[0].plot(h[:, 0]); ax[0].set_title("training loss"); ax[0].set_xlabel("epoch")
     ax[0].set_ylabel("cross-entropy + w × Huber(log length) (no unit)")
-    ax[1].plot(h[:, 1], label="train"); ax[1].plot(h[:, 2], label="test")
+    ax[1].plot(h[:, 1], label="train"); ax[1].plot(h[:, 2], label="validation")
     ax[1].axhline(baselines["always_majority_accuracy"], ls="--", c="gray",
                   label=f"always {CLASSES[majority]}")
     ax[1].set_title("class accuracy"); ax[1].legend(); ax[1].set_xlabel("epoch")
     ax[1].set_ylabel("fraction of chips with the right class")
-    ax[2].plot(h[:, 3], label="train"); ax[2].plot(h[:, 4], label="test")
+    ax[2].plot(h[:, 3], label="train"); ax[2].plot(h[:, 4], label="validation")
     ax[2].axhline(baselines["always_median_length_mae"], ls="--", c="gray", label="always median")
     ax[2].set_title("median length error"); ax[2].legend(); ax[2].set_xlabel("epoch")
     ax[2].set_ylabel("median |predicted − AIS length| (m)")
     fig.savefig(out / "training_curves.png", dpi=110, bbox_inches="tight")
 
     fig, ax = plt.subplots(1, 2, figsize=(12, 4.8), layout="constrained")
-    fig.suptitle(f"[{args.tag}] results on the held-out test dates "
+    fig.suptitle(f"[{args.tag}] results on the validation dates "
                  f"({len(y_te)} ships × {len(args.seeds)} seeds)")
     rowfrac = conf / conf.sum(1, keepdims=True)
     im = ax[0].imshow(rowfrac, cmap="Blues", vmin=0, vmax=1)
@@ -311,8 +317,8 @@ def main() -> int:
                        color="white" if rowfrac[i, j] > 0.6 else "black")
     ax[0].set_title(f"confusion, share of each true class "
                     f"(balanced acc {summary['balanced_accuracy']['mean']:.0%})")
-    fig.colorbar(im, ax=ax[0], fraction=0.046, label="fraction of the true class's test ships")
-    ax[1].scatter(true_len, lens[0], s=15, label=f"test ship (seed {args.seeds[0]})")
+    fig.colorbar(im, ax=ax[0], fraction=0.046, label="fraction of the true class's validation ships")
+    ax[1].scatter(true_len, lens[0], s=15, label=f"validation ship (seed {args.seeds[0]})")
     lim = [0, max(true_len.max(), lens[0].max()) * 1.05]
     ax[1].plot(lim, lim, "k--", lw=1, label="perfect prediction (1:1)")
     ax[1].legend(loc="upper left"); ax[1].set_xlim(lim); ax[1].set_ylim(lim)

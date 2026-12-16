@@ -2656,3 +2656,28 @@ under `[holdout.<name>]` gets the same layout under `data/processed/<name>/`, so
 `--area` (default `oresund`). `fetch_dma_ais.py` filters each day's zip once per area before deleting it.
 `process_scenes.py --min-coverage 0.6` skips images that cover too little of a hold-out area. `train.py --holdout <chips.npz>`
 scores every seed on the other strait's chips as well (never trained on), writing `holdout_predictions.npz` and `holdout_summary`.
+
+## 45. The evaluation protocol in code: `configs/splits.toml`, `src/straitwatch/splits.py`, `scripts/split_report.py`
+
+```python
+VALIDATION = list(SPLITS["oresund"]["validation"])
+SEALED_MONTHS = set(SPLITS["oresund"]["test_months"]) | set(SPLITS["great_belt"]["test_months"])
+
+def is_sealed(dates):
+    return np.isin(np.asarray(dates, dtype=str).astype("<U7"), sorted(SEALED_MONTHS))
+```
+`tomllib` reads the splits file once at import. `astype("<U7")` cuts each `YYYY-MM-DD` string to its first 7 characters
+(`YYYY-MM`, the month), and `np.isin` checks it against the sealed months. `assert_not_sealed(dates, what)` stops the script
+(`SystemExit`) with a clear message if any sealed date is present.
+
+Where it acts:
+- `make_chips.py` leaves sealed dates out of every chips file (`--sealed` cuts only them, for the final test).
+- `make_unlabelled_chips.py` leaves them out of the self-supervised pool.
+- `train.py` refuses a chips file (or `--holdout` file) containing them; `--val-dates` (old name `--test-dates`) defaults to the
+  9 November validation dates; plots and printouts say "validation".
+- `detection_metrics.py` and `dark_vessels.py` drop sealed images before scoring anything.
+- `conformal_dates.CAL` now comes from the splits file.
+
+`split_report.py` counts chips, dates and distinct vessels (`len(set(mmsi))`) per split; `np.isin(mmsi[val], mmsi[train])` marks
+validation chips whose vessel also appears in training; `np.unique(..., return_counts=True)` twice gives "how many vessels have
+1, 2, 3… validation chips".

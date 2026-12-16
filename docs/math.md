@@ -1163,3 +1163,16 @@ distance gate instead of IoU, AP is the right number.)
 Recall by AIS length, all images: < 25 m 23% (714 ships), 25–50 m 63%, 50–100 m 94%, 100–200 m 95%, > 200 m 94%. The detector finds
 almost every ship over 50 m; the missed ones are small boats near the 20 m resolution limit. That's also why November scores higher:
 fewer leisure boats in winter.
+
+## 35. Validation, not test (evaluation protocol v1)
+
+Every score in §19–§34 was computed on the 9 November dates, which were then used to choose between 20+ models. Choosing the
+best of N on one set biases its score upwards (for N = 10–25 equally good models by up to 1.5–2 bootstrap standard errors,
+5–7 points; less here because the models' errors are correlated). So those dates are now the **validation set** and those numbers
+are **validation** results. The real test is sealed by `configs/splits.toml` and `docs/evaluation-protocol.md`: the even months of
+the Nov 2025–Jul 2026 images and the Great Belt, scored once after the models are frozen.
+
+**Vessel overlap** (`scripts/split_report.py`): 30% of validation chips (45 of 155 vessels) are ships also in training, from 24%
+for Cargo to 52% for Other. On the validation set the self-supervised model scores macro-F1 0.50 on new vessels (139 chips) and
+0.56 on seen ones (59 chips); the forest 0.47 and 0.45. No large memorisation gap, but the sealed test's headline will use new
+vessels only.
