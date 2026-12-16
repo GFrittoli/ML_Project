@@ -128,6 +128,9 @@ def main() -> int:
                         help="use only this fraction of the training dates (learning curve); "
                              "the dates are drawn at random with --dates-seed")
     parser.add_argument("--dates-seed", type=int, default=0)
+    parser.add_argument("--calib-dates", nargs="*", default=[],
+                        help="dates kept out of training AND test: the model's answers on them "
+                             "calibrate the uncertainty (scripts/conformal.py)")
     args = parser.parse_args()
 
     d = dict(np.load(PROJECT_ROOT / "data/processed/chips" / args.chips))
@@ -147,6 +150,8 @@ def main() -> int:
         use = test | np.isin(d["date"], chosen)
         X, d = X[use], {k: (v[use] if v.ndim and len(v) == len(use) else v) for k, v in d.items()}
         test = test[use]
+    calib = np.isin(d["date"], args.calib_dates)
+    train = ~test & ~calib
     X = torch.tensor(X)
     y = torch.tensor(d["cls"], dtype=torch.long)
     logL = torch.tensor(np.log(d["length"]), dtype=torch.float32)
@@ -154,24 +159,32 @@ def main() -> int:
         # log metres, then standardised with the TRAINING mean and spread only
         # (using test numbers here would leak information from the test set).
         S = np.log(d["meas"])
-        mu, sd = S[~test].mean(0), S[~test].std(0)
+        mu, sd = S[train].mean(0), S[train].std(0)
         S = torch.tensor((S - mu) / sd, dtype=torch.float32)
     else:
         S = torch.zeros(len(y), 0)
-    Xtr, Str, ytr, Ltr = X[~test], S[~test], y[~test], logL[~test]
+    Xtr, Str, ytr, Ltr = X[train], S[train], y[train], logL[train]
     Xte, Ste, yte, Lte = X[test], S[test], y[test], logL[test]
+    Xca, Sca = X[calib], S[calib]
     print(f"[{args.tag}] chips {args.chips}, layers {X.shape[1]}, scalars {S.shape[1]}")
-    print(f"train {len(ytr)} chips ({len(set(d['date'][~test]))} dates), "
-          f"test {len(yte)} chips ({len(set(d['date'][test]))} dates)")
+    print(f"train {len(ytr)} chips ({len(set(d['date'][train]))} dates), "
+          f"test {len(yte)} chips ({len(set(d['date'][test]))} dates)"
+          + (f", calibration {int(calib.sum())} chips" if calib.any() else ""))
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
     y_te, true_len = yte.numpy(), np.exp(Lte.numpy())
     preds, lens, per_seed, hist0 = [], [], [], None
+    probs_te, probs_ca, lens_ca = [], [], []
     for seed in args.seeds:
         model, pred, pred_len, hist = train_one(seed, Xtr, Str, ytr, Ltr, Xte, Ste, yte, Lte,
                                                 args, device)
         preds.append(pred)
         lens.append(pred_len)
+        probs_te.append(predict(model, Xte, Ste, device)[0])
+        if calib.any():
+            pc, lc = predict(model, Xca, Sca, device)
+            probs_ca.append(pc)
+            lens_ca.append(lc)
         per_seed.append(scores_of(y_te, pred, true_len, pred_len))
         print(f"  seed {seed}: " + ", ".join(f"{k} {v:.3f}" for k, v in per_seed[-1].items()))
         if hist0 is None:
@@ -191,9 +204,15 @@ def main() -> int:
     # Every seed's test predictions, so two runs can be compared ship by ship
     # (scripts/paired_compare.py).
     np.savez(out / "test_predictions.npz", y=y_te, true_len=true_len, preds=np.array(preds),
-             lens=np.array(lens), date=d["date"][test], mmsi=d["mmsi"][test])
+             lens=np.array(lens), probs=np.array(probs_te), date=d["date"][test],
+             mmsi=d["mmsi"][test])
+    if calib.any():
+        np.savez(out / "calib_predictions.npz", y=d["cls"][calib], true_len=d["length"][calib],
+                 probs=np.array(probs_ca), lens=np.array(lens_ca), date=d["date"][calib],
+                 mmsi=d["mmsi"][calib])
     json.dump({"tag": args.tag, "chips": args.chips, "class_weights": args.class_weights,
-               "augment": args.augment, "train_dates_frac": args.train_dates_frac, "layers": int(X.shape[1]),
+               "augment": args.augment, "train_dates_frac": args.train_dates_frac,
+               "calib_dates": args.calib_dates, "layers": int(X.shape[1]),
                "scalars": int(S.shape[1]), "n_train": int(len(ytr)), "n_test": int(len(yte)),
                "test_dates": args.test_dates, "seeds": args.seeds, "epochs": args.epochs,
                "lr": args.lr, "per_seed": per_seed, "summary": summary,

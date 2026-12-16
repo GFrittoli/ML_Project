@@ -77,6 +77,8 @@ def main() -> int:
     parser.add_argument("--dates-seed", type=int, default=0)
     parser.add_argument("--rungs", nargs="+", default=None, help="only these rungs")
     parser.add_argument("--suffix", default="", help="added to every output tag")
+    parser.add_argument("--calib-dates", nargs="*", default=[],
+                        help="dates kept out of training and test, for scripts/conformal.py")
     args = parser.parse_args()
 
     d = dict(np.load(PROJECT_ROOT / "data/processed/chips" / args.chips))
@@ -90,14 +92,16 @@ def main() -> int:
         use = test | np.isin(d["date"], rng.choice(train_dates, n, replace=False))
         F, y, length, test, d["date"], d["mmsi"] = (F[use], y[use], length[use], test[use],
                                                      d["date"][use], d["mmsi"][use])
-    Ftr, Fte, ytr, yte = F[~test], F[test], y[~test], y[test]
-    ltr, lte = np.log(length[~test]), length[test]
+    calib = np.isin(d["date"], args.calib_dates)
+    train = ~test & ~calib
+    Ftr, Fte, ytr, yte = F[train], F[test], y[train], y[test]
+    ltr, lte = np.log(length[train]), length[test]
     base = baselines(ytr, yte, np.exp(ltr), lte, K)
     print(f"train {len(ytr)}, test {len(yte)} ships; features: {', '.join(FEATURE_NAMES)}")
 
     for name in args.rungs or rungs(0):
         tag = name + args.suffix
-        preds, lens = [], []
+        preds, lens, probs, probs_ca, lens_ca = [], [], [], [], []
         for seed in args.seeds:
             clf, reg, cols = rungs(seed)[name]
             if name == "ladder_boost":   # its class_weight needs a recent sklearn; be explicit
@@ -108,13 +112,22 @@ def main() -> int:
             reg.fit(Ftr[:, cols], ltr)
             preds.append(clf.predict(Fte[:, cols]))
             lens.append(np.exp(reg.predict(Fte[:, cols])))
+            probs.append(clf.predict_proba(Fte[:, cols]))
+            if calib.any():
+                probs_ca.append(clf.predict_proba(F[calib][:, cols]))
+                lens_ca.append(np.exp(reg.predict(F[calib][:, cols])))
         per_seed, summary = summarise(yte, lte, preds, lens)
         out = PROJECT_ROOT / "outputs/runs" / tag
         out.mkdir(parents=True, exist_ok=True)
         np.savez(out / "test_predictions.npz", y=yte, true_len=lte, preds=np.array(preds),
-                 lens=np.array(lens), date=d["date"][test], mmsi=d["mmsi"][test])
+                 lens=np.array(lens), probs=np.array(probs), date=d["date"][test],
+                 mmsi=d["mmsi"][test])
+        if calib.any():
+            np.savez(out / "calib_predictions.npz", y=y[calib], true_len=length[calib],
+                     probs=np.array(probs_ca), lens=np.array(lens_ca), date=d["date"][calib],
+                     mmsi=d["mmsi"][calib])
         info = {"tag": tag, "chips": args.chips, "train_dates_frac": args.train_dates_frac,
-                "features": [FEATURE_NAMES[c] for c in cols],
+                "calib_dates": args.calib_dates, "features": [FEATURE_NAMES[c] for c in cols],
                 "n_train": int(len(ytr)), "n_test": int(len(yte)), "test_dates": args.test_dates,
                 "seeds": args.seeds, "per_seed": per_seed, "summary": summary,
                 "baselines": base, "confusion_all_seeds": confusion(yte, preds, K).tolist(),

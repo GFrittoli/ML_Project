@@ -38,3 +38,11 @@
 - A random forest on 9 hand-measured numbers beat the CNN on length (11.6 m vs 16.4 m) and tied on class.
   The learning curve shows the CNN still improving with data while the trees have flattened.
   Lesson: with ~1000 examples, try simple models first.
+
+### Conformal prediction (2026-12-16)
+
+- A model can be made to say "Cargo or Tanker" with a guaranteed hit rate, using a calibration set it
+  never trained on. The guarantee needs calibration and new ships to be alike (exchangeable).
+  Calibrating on October and testing on November cost ~4 points of coverage.
+- At 90% the sets hold 2–3 of the 4 types: the honest measure of how unsure the model is.
+- An overall guarantee can hide a failing class (Passenger covered 36%); per-class thresholds fix it.

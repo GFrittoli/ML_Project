@@ -940,3 +940,50 @@ What this says:
 Figures: [`figures/steps123_comparison.png`](figures/steps123_comparison.png),
 [`figures/study_comparison.png`](figures/study_comparison.png),
 [`figures/learning_curve.png`](figures/learning_curve.png) (descriptions in [`figures.md`](figures.md)).
+
+## 30. Conformal prediction: answers with a guaranteed hit rate
+
+A classifier that says "Cargo" is right 56% of the time, but it doesn't tell you *which* answers to trust.
+Conformal prediction turns it into one that says "{Cargo, Tanker}" and is right (the truth is in the set)
+for a chosen share of ships, say 90%, **whatever the model is**.
+
+**Recipe.**
+1. Keep n ships out of training (the calibration set, here 170 ships from 7 October dates).
+2. For each, compute a **nonconformity score**: how surprised the model is by the truth, s = 1 − p(true class).
+3. Sort the scores and take q̂ = the ⌈(n+1)(1−α)⌉-th smallest.
+4. For a new ship, the set is every class k with 1 − p_k ≤ q̂.
+
+**Why it works.** If the new ship and the n calibration ships are **exchangeable** (any order of the n + 1
+ships is equally likely, e.g. all drawn the same way), the new ship's score is equally likely to land in any of the
+n + 1 rank positions. So the chance it's above the ⌈(n+1)(1−α)⌉-th calibration score is at most α, and
+the set contains the truth with probability at least 1 − α. The "+1" is that new ship's own slot; without it
+coverage would be slightly too low for small n. Worked number: n = 170, α = 0.1 → ⌈171 · 0.9⌉ = 154th smallest.
+
+**One threshold or one per class.** The guarantee is *on average over ships*. Since 54% of ships are Cargo,
+the method can reach 90% overall while missing a rare class often. "Mondrian" conformal repeats the recipe
+**within each true class** (only Passenger calibration ships set the Passenger threshold), so each class
+gets its own 90%, at the price of bigger sets.
+
+**Length intervals.** Same recipe with s = |log L̂ − log L|. The interval is [L̂ e^{−q̂}, L̂ e^{q̂}], a factor
+e^{q̂} either way.
+
+**Results (90% requested, 198 November test ships).**
+
+| model | type coverage (one / per-class) | mean set size | single answers (right) | Passenger coverage (one / per-class) | length interval | length coverage |
+|---|---|---|---|---|---|---|
+| CNN (σ0 VV+VH, 5 seeds averaged) | 85.9% / 84.8% | 2.26 / 2.68 | 12% (78%) | 36% / 68% | ×/÷ 1.73 | 96.0% |
+| random forest | 84.8% / 87.4% | 2.02 / 2.64 | 19% (68%) | 36% / 86% | ×/÷ 1.49 | 93.9% |
+| gradient boosting | 89.4% / 90.4% | 2.41 / 2.82 | 12% (87%) | 36% / 91% | ×/÷ 1.59 | 95.5% |
+
+How to read it:
+1. **The guarantee roughly holds but slips a little for the CNN and forest** (85–87% for 90% requested). The standard error with
+   198 ships is √(0.9·0.1/198) ≈ 2.1%, so 86% is about 2 s.e. low. The likely reason is a broken assumption: the
+   calibration ships are from October and the test ships from November, so they're not perfectly exchangeable
+   (weather, season, traffic). Lengths go the other way (94–96%), so the November ships' lengths were easier.
+2. **The sets are big: about 2–3 of the 4 types.** That's the honest answer: to be 90% sure, the model usually has to name
+   two types. Only ~12% of ships get a single answer, but those are right 78–87% of the time: the model *knows* when it's sure.
+3. **One threshold fails the rare class**: Passenger ships are covered only 36% of the time. Per-class thresholds fix that
+   (68–91%) for half a type more per set.
+4. **Length: about ×/÷ 1.5–1.7 at 90%**, e.g. a ship predicted at 150 m is between 100 and 225 m (forest: 101–224 m).
+
+Figures: [`figures/conformal_cnn.png`](figures/conformal_cnn.png), [`figures/conformal_boost.png`](figures/conformal_boost.png).

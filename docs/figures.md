@@ -329,3 +329,16 @@ gradient-boosted trees (orange) and the random forest (green). Each point is the
 of training dates (25%, 50%, 75%, then all); the vertical bar is the spread (sd) between those subsets.
 Panels and dashed lines as in the comparison figure. **How to read it:** the CNN's lines still climb (balanced accuracy)
 and fall (length error) at the right edge, so it would gain from more images; the tree models are nearly flat.
+
+## `outputs/runs/conformal_<run>.png` (`scripts/conformal.py`)
+
+Copies: [`figures/conformal_cnn.png`](figures/conformal_cnn.png) (CNN), [`figures/conformal_boost.png`](figures/conformal_boost.png) (gradient boosting).
+
+**Caption.** Conformal prediction on the 198 November test ships, calibrated on 170 ships from 7 October dates.
+**Left, "does the guarantee hold?":** x = requested confidence 1 − α (0.5 to 0.95); y = achieved coverage on test
+(share of test ships whose true type, or true length, is inside the set or interval). Blue circles = type sets with one
+threshold; orange squares = per-class thresholds; green triangles = length intervals; dashed black = the target
+(perfect calibration); grey band = target ± 2 binomial standard errors for 198 ships. Points inside the band mean the
+guarantee holds within noise. **Middle, "price of confidence":** y = mean number of ship types in the set (0–4) for each
+requested confidence; asking for more confidence makes the sets bigger. **Right:** coverage at 90% for each true type,
+blue = one threshold, orange = per-class; dashed = the 90% target. A bar far below the line is a class the method fails.

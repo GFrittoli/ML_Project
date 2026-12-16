@@ -2332,3 +2332,82 @@ New `train.py` options:
 `learning_curve.py` reads the runs with 25%, 50% and 75% of the training dates (3 random subsets each)
 plus the full run, and plots each score against the number of training ships, one line per model
 (math.md §28).
+
+## 33. `--calib-dates` in `train.py` and `baseline_ladder.py`
+
+```python
+calib = np.isin(d["date"], args.calib_dates)
+train = ~test & ~calib
+```
+A third group of dates, besides training and test: the **calibration** set. The model never trains on
+it; after training, its answers on these ships are saved in `outputs/runs/<tag>/calib_predictions.npz`
+(probabilities and predicted lengths per seed). `test_predictions.npz` now also stores the test
+**probabilities** (`probs`), not only the top answer. Both are what conformal prediction needs (§34).
+Calibration dates used: 7 October dates (10-14, 10-15, 10-19, 10-21, 10-26, 10-27, 10-31, 170 ships), so
+training drops from 998 to 828 ships. In the tree script, `clf.predict_proba` gives the probabilities
+(the share of trees, or the boosted score turned into probabilities).
+
+## 34. `src/straitwatch/conformal.py`: sets and intervals with a guarantee
+
+```python
+def conformal_quantile(scores, alpha):
+    n = len(scores)
+    k = int(np.ceil((n + 1) * (1 - alpha)))
+    if k > n:
+        return np.inf
+    return float(np.sort(scores)[k - 1])
+```
+Sorts the calibration scores and takes the k-th smallest, with k = ⌈(n+1)(1−α)⌉ (math.md §30 explains
+the "+1"). With n = 170 and α = 0.1: k = ⌈171 × 0.9⌉ = 154. If k > n there are too few ships to promise that
+confidence, so the threshold is infinite (every class goes in the set).
+
+```python
+def class_scores(probs, y):
+    return 1.0 - probs[np.arange(len(y)), y]
+```
+`probs[np.arange(n), y]` picks, in row i, the column y[i]: the probability the model gave the **true**
+class. 1 minus it is the "surprise" (the nonconformity score): 0.1 if the model was confident and right,
+0.9 if it gave the truth only 10%.
+
+```python
+def calibrate_sets(probs_cal, y_cal, alpha=0.1, per_class=False, n_classes=None):
+    s = class_scores(probs_cal, y_cal)
+    if not per_class:
+        return conformal_quantile(s, alpha)
+    return np.array([conformal_quantile(s[y_cal == c], alpha) for c in range(n_classes)])
+
+def prediction_sets(probs, qhat):
+    q = np.broadcast_to(np.asarray(qhat, dtype=float), (probs.shape[1],))
+    return (1.0 - probs) <= q[None, :]
+```
+- One threshold for everyone, or (`per_class=True`, "Mondrian") one threshold per true class, computed
+  only from calibration ships of that class.
+- `prediction_sets` returns a True/False table (ships × classes): a class is in the set if choosing it would
+  not surprise the model more than the threshold. `broadcast_to` lets the same code take one threshold or four;
+  `q[None, :]` lines the thresholds up with the columns.
+
+```python
+def calibrate_length(pred_len_cal, true_len_cal, alpha=0.1):
+    return conformal_quantile(np.abs(np.log(pred_len_cal) - np.log(true_len_cal)), alpha)
+
+def length_interval(pred_len, q):
+    return pred_len * np.exp(-q), pred_len * np.exp(q)
+```
+For length, the surprise is the error in log metres, so the interval is a **factor**: q = 0.47 means
+"between L / 1.6 and L × 1.6".
+
+## 35. `scripts/conformal.py`: does the guarantee hold on the test dates?
+
+```python
+def ensemble(path):
+    p = np.load(path)
+    return p["y"], p["true_len"], p["probs"].mean(0), np.exp(np.log(p["lens"]).mean(0))
+```
+The 5 seeds are combined into one model: average probability per class, and the geometric mean of the
+lengths (the mean of the logs, then `exp`). An average of several networks is usually better calibrated than any single one.
+
+`evaluate_sets` measures, on the test ships: **coverage** (`sets[np.arange(n), y]`: is the true class in
+the set?), overall and per class; the mean **set size**; how many ships get a **single** answer, and how
+often that answer is right; and how many sets have 0, 1, 2, 3 or 4 classes (`np.bincount`). The same is done
+for the length intervals (coverage and median width in metres). Then the whole thing is repeated for
+confidence levels 50%–95% to draw the figure (math.md §30, figures.md).
