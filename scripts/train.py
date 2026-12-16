@@ -148,6 +148,9 @@ def main() -> int:
                         help="use only this fraction of the training dates (learning curve); "
                              "the dates are drawn at random with --dates-seed")
     parser.add_argument("--dates-seed", type=int, default=0)
+    parser.add_argument("--holdout", default=None,
+                        help="chips of another strait (e.g. data/processed/great_belt/chips/"
+                             "chips_s0_vvvh_abs.npz): every seed is also scored there, never trained on")
     parser.add_argument("--calib-dates", nargs="*", default=[],
                         help="dates kept out of training AND test: the model's answers on them "
                              "calibrate the uncertainty (scripts/conformal.py)")
@@ -183,6 +186,13 @@ def main() -> int:
         S = torch.tensor((S - mu) / sd, dtype=torch.float32)
     else:
         S = torch.zeros(len(y), 0)
+    if args.holdout:
+        # Another strait: same layers, scalars standardised with the Øresund TRAINING numbers.
+        h = np.load(PROJECT_ROOT / args.holdout)
+        Xho = torch.tensor(h["X"][:, args.channels] if args.channels is not None else h["X"])
+        Sho = (torch.tensor((np.log(h["meas"]) - mu) / sd, dtype=torch.float32) if args.scalars
+               else torch.zeros(len(Xho), 0))
+        probs_ho, lens_ho = [], []
     Xtr, Str, ytr, Ltr = X[train], S[train], y[train], logL[train]
     Xte, Ste, yte, Lte = X[test], S[test], y[test], logL[test]
     Xca, Sca = X[calib], S[calib]
@@ -201,6 +211,10 @@ def main() -> int:
         preds.append(pred)
         lens.append(pred_len)
         probs_te.append(predict(model, Xte, Ste, device)[0])
+        if args.holdout:
+            ph, lh = predict(model, Xho, Sho, device)
+            probs_ho.append(ph)
+            lens_ho.append(lh)
         if calib.any():
             pc, lc = predict(model, Xca, Sca, device)
             probs_ca.append(pc)
@@ -230,7 +244,18 @@ def main() -> int:
         np.savez(out / "calib_predictions.npz", y=d["cls"][calib], true_len=d["length"][calib],
                  probs=np.array(probs_ca), lens=np.array(lens_ca), date=d["date"][calib],
                  mmsi=d["mmsi"][calib])
-    json.dump({"tag": args.tag, "chips": args.chips, "class_weights": args.class_weights,
+    holdout = None
+    if args.holdout:
+        preds_ho = [p.argmax(1) for p in probs_ho]
+        _, holdout = summarise(h["cls"], h["length"], preds_ho, lens_ho, n_boot=args.bootstrap)
+        np.savez(out / "holdout_predictions.npz", y=h["cls"], true_len=h["length"],
+                 preds=np.array(preds_ho), lens=np.array(lens_ho), probs=np.array(probs_ho),
+                 date=h["date"], mmsi=h["mmsi"])
+        print(f"\nHOLD-OUT STRAIT ({args.holdout}, {len(h['cls'])} ships): "
+              + ", ".join(f"{k} {v['mean']:.3f} [{v['ci95'][0]:.3f}, {v['ci95'][1]:.3f}]"
+                          for k, v in holdout.items()))
+    json.dump({"tag": args.tag, "chips": args.chips, "holdout_chips": args.holdout,
+               "holdout_summary": holdout, "class_weights": args.class_weights,
                "augment": args.augment, "train_dates_frac": args.train_dates_frac,
                "calib_dates": args.calib_dates, "arch": args.arch, "layers": int(X.shape[1]),
                "scalars": int(S.shape[1]), "n_train": int(len(ytr)), "n_test": int(len(yte)),
@@ -242,7 +267,8 @@ def main() -> int:
 
     print(f"\nTEST [{args.tag}] ({len(y_te)} ships, {len(args.seeds)} seeds; "
           "mean ± seed sd [95% bootstrap interval])")
-    fmt = {"accuracy": "{:.1%}", "balanced_accuracy": "{:.1%}", "length_mae_median": "{:.1f} m"}
+    fmt = {"accuracy": "{:.1%}", "balanced_accuracy": "{:.1%}", "macro_f1": "{:.3f}",
+           "length_mae_median": "{:.1f} m"}
     for k in names:
         s = summary[k]
         print(f"  {k:20s} {fmt[k].format(s['mean'])} ± {fmt[k].format(s['seed_sd'])} "

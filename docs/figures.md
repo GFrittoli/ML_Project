@@ -387,3 +387,17 @@ slow flattening (5.5 → 2.5) means the network learnt features that survive the
 Copy: [`figures/ssl_comparison.png`](figures/ssl_comparison.png). Same layout as the other comparison figures (bars = 5-seed mean,
 red dots = seeds, black = 95% bootstrap interval, dashed = no-learning rule). Runs: best small CNN, ResNet-18 from scratch, from
 ImageNet, self-supervised on our chips (`resnet18_ssl`), random forest.
+
+## `outputs/detection/oresund/pr_curve.png` (`scripts/detection_metrics.py`)
+
+Copy: [`figures/detection_pr_curve.png`](figures/detection_pr_curve.png).
+**Caption.** Detector precision-recall curve against AIS. x = recall (share of open-sea AIS ships detected, 0–1); y = precision (share of
+detections paired with an AIS ship, 0–1; a lower bound since dark ships count as wrong). Each curve is traced by keeping only detections
+brighter than a moving threshold: the brightest few (left) are almost all AIS ships; adding dimmer ones raises recall and lowers precision.
+Blue = all 46 images, orange = the 9 November test images; AP in the legend = area under each curve. The curve ends where every detection is kept.
+
+## `outputs/detection/oresund/recall_by_length.png`
+
+Copy: [`figures/detection_recall_by_length.png`](figures/detection_recall_by_length.png).
+**Caption.** Share of open-sea AIS ships detected, by AIS length band (x, metres); y = recall 0–1; labels = recall and number of ships.
+Over 50 m almost all are found; under 25 m (small boats, near the 20 m resolution) most are missed.

@@ -10,19 +10,24 @@ Example:
     python scripts/build_sea_mask.py
 """
 
+import argparse
 import sys
 from pathlib import Path
 
 import numpy as np
 import rasterio
 
+from straitwatch.areas import get_area
 from straitwatch.detect import median_composite, sea_mask
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def main() -> int:
-    s1_dir = PROJECT_ROOT / "data/processed/s1"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--area", default="oresund",
+                        help="strait: oresund (training) or a hold-out area from configs/dma_ais.toml")
+    s1_dir = get_area(parser.parse_args().area).s1
     paths = sorted(s1_dir.glob("*_vv_db.tif"))
     print(f"Median of {len(paths)} scenes...")
     comp = median_composite(paths)

@@ -41,6 +41,11 @@ def main() -> int:
             continue
         zip_path = download_day(cfg["source"]["base_url"], day, raw_dir)
         filter_day(zip_path, cfg["aoi"], processed_dir)
+        for name, h in cfg.get("holdout", {}).items():
+            # Same zip, another strait, saved separately (never used for training).
+            aoi = {k: h[k] for k in ("lat_min", "lat_max", "lon_min", "lon_max")}
+            filter_day(zip_path, aoi, PROJECT_ROOT / h["processed_dir"])
+            logging.info("Also filtered %s for hold-out area %s", day, name)
         if args.delete_zip:
             zip_path.unlink()
         day += timedelta(days=1)

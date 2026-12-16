@@ -32,6 +32,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import rasterio  # noqa: E402
 
+from straitwatch.areas import get_area  # noqa: E402
 from straitwatch.chips import (CLASSES, cut_chip, measure_blob, normalise,  # noqa: E402
                                normalise_absolute, training_rows)
 
@@ -48,13 +49,16 @@ def main() -> int:
                         help="median: subtract each chip's median (relative brightness); "
                              "absolute: subtract a fixed sea level per polarisation (s0 only)")
     parser.add_argument("--out", default="chips.npz")
+    parser.add_argument("--area", default="oresund",
+                        help="strait: oresund (training) or a hold-out area from configs/dma_ais.toml")
     args = parser.parse_args()
     if args.source == "db" and args.pols != ["vv"]:
         parser.error("--source db only has VV")
     if args.norm == "absolute" and args.source != "s0":
         parser.error("--norm absolute needs calibrated chips (--source s0)")
 
-    dets = pd.read_csv(PROJECT_ROOT / "data/processed/detections_all.csv")
+    area = get_area(args.area)
+    dets = pd.read_csv(area.detections_all)
     rows = training_rows(dets)
     print(f"{len(rows)} AIS-paired, non-static detections")
 
@@ -63,7 +67,7 @@ def main() -> int:
         layers = []
         for pol in args.pols:
             name = f"{scene}_vv_db.tif" if args.source == "db" else f"{scene}_{pol}_s0.tif"
-            with rasterio.open(PROJECT_ROOT / "data/processed/s1" / name) as src:
+            with rasterio.open(area.s1 / name) as src:
                 layers.append(src.read(1))
         for i, r in group.iterrows():
             cut = [cut_chip(img, r["row"], r["col"], args.size) for img in layers]
@@ -80,7 +84,7 @@ def main() -> int:
     rows = rows.loc[kept]
     print(f"{len(rows)} chips kept ({len(dets) - len(rows)} detections not used)")
 
-    out = PROJECT_ROOT / "data/processed/chips"
+    out = area.chips
     out.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
         out / args.out, X=np.stack(chips), pols=np.array(args.pols),
@@ -111,7 +115,7 @@ def main() -> int:
                  label={"db": "VV layer: (20·log10 DN − chip median) / 10 dB",
                         "s0": "VV layer: (σ0 dB − chip median) / 10 dB"}[args.source]
                  if args.norm == "median" else "VV layer: (σ0 dB − (−15 dB)) / 10 dB")
-    png = f"outputs/chips_examples_{Path(args.out).stem}.png"
+    png = f"outputs/chips_examples_{Path(args.out).stem}{area.suffix}.png"
     fig.savefig(PROJECT_ROOT / png, dpi=110, bbox_inches="tight")
     print("Saved", png)
     return 0

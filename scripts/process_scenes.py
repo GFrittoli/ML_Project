@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from straitwatch.dma_ais import load_config
+from straitwatch.areas import get_area
 from straitwatch.static_clutter import flag_static
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +31,14 @@ def run(script: str, *args: str) -> None:
     subprocess.run([sys.executable, str(PROJECT_ROOT / "scripts" / script), *args], check=True)
 
 
+def coverage(tif: Path) -> float:
+    """Share of the cropped image with data (an image may cover only part of a hold-out area)."""
+    import numpy as np
+    import rasterio
+    with rasterio.open(tif) as src:
+        return float(np.isfinite(src.read(1)).mean())
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -39,9 +47,14 @@ def main() -> int:
     parser.add_argument("--matcher", choices=["doppler", "radius"], default="doppler",
                         help="AIS pairing passed to detect_ships.py: Doppler-aware (default) "
                              "or the old nearest-within-1-km rule")
+    parser.add_argument("--area", default="oresund",
+                        help="strait: oresund (training) or a hold-out area from configs/dma_ais.toml")
+    parser.add_argument("--min-coverage", type=float, default=0.0,
+                        help="hold-out areas: skip images covering less than this share of the area")
     args = parser.parse_args()
 
-    ais_dir = PROJECT_ROOT / load_config(PROJECT_ROOT / "configs/dma_ais.toml")["output"]["processed_dir"]
+    area = get_area(args.area)
+    ais_dir = area.ais_dir
     frames = []
     for safe_zip in sorted((PROJECT_ROOT / "data/raw/s1").glob("*.SAFE.zip")):
         scene = safe_zip.name.removesuffix(".SAFE.zip")
@@ -50,10 +63,13 @@ def main() -> int:
             print(f"skip {scene}: AIS for {day} not downloaded yet")
             continue
         print(f"\n=== {scene} ===")
-        if not (PROJECT_ROOT / f"data/processed/labels/{scene}.csv").exists():
-            run("overlay_ais.py", str(safe_zip))
-        run("detect_ships.py", scene, "--matcher", args.matcher)
-        d = pd.read_csv(PROJECT_ROOT / f"data/processed/detections/{scene}.csv")
+        if not (area.labels / f"{scene}.csv").exists():
+            run("overlay_ais.py", str(safe_zip), "--area", area.name)
+        if args.min_coverage > 0 and coverage(area.s1 / f"{scene}_vv_db.tif") < args.min_coverage:
+            print(f"skip {scene}: covers less than {args.min_coverage:.0%} of {area.name}")
+            continue
+        run("detect_ships.py", scene, "--matcher", args.matcher, "--area", area.name)
+        d = pd.read_csv(area.detections / f"{scene}.csv")
         d.insert(0, "scene", scene)
         frames.append(d)
 
@@ -62,7 +78,7 @@ def main() -> int:
         return 1
     dets = pd.concat(frames, ignore_index=True)
     dets["static"] = flag_static(dets, radius=args.radius, min_scenes=args.min_scenes)
-    out = PROJECT_ROOT / "data/processed/detections_all.csv"
+    out = area.detections_all
     dets.to_csv(out, index=False)
 
     matched = dets["mmsi"].notna()

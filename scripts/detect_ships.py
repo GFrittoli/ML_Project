@@ -33,7 +33,7 @@ import rasterio  # noqa: E402
 from straitwatch.detect import (  # noqa: E402
     cfar, db_to_linear, group_detections, match_ais, sea_mask, unmatched_ais,
 )
-from straitwatch.dma_ais import load_config  # noqa: E402
+from straitwatch.areas import get_area  # noqa: E402
 from straitwatch.doppler_match import MatchParams, match_ais_doppler, ship_states  # noqa: E402
 from straitwatch.s1_geometry import SceneGeometry  # noqa: E402
 
@@ -50,16 +50,19 @@ def main() -> int:
                         help="how to pair detections with AIS (default: doppler)")
     parser.add_argument("--max-dist", type=float, default=1000.0,
                         help="AIS match radius (m), --matcher radius only")
+    parser.add_argument("--area", default="oresund",
+                        help="strait: oresund (training) or a hold-out area from configs/dma_ais.toml")
     args = parser.parse_args()
+    area = get_area(args.area)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
 
-    tif = PROJECT_ROOT / f"data/processed/s1/{args.scene}_vv_db.tif"
+    tif = area.s1 / f"{args.scene}_vv_db.tif"
     with rasterio.open(tif) as src:
         db = src.read(1).astype("float64")
         transform, bounds = src.transform, src.bounds
 
     t = time.time()
-    shared = PROJECT_ROOT / "data/processed/s1/sea_mask.tif"
+    shared = area.s1 / "sea_mask.tif"
     if shared.exists():
         # One mask for all dates (scripts/build_sea_mask.py), limited to
         # pixels this scene actually covers.
@@ -79,7 +82,7 @@ def main() -> int:
     dets = group_detections(hits, db, transform)
     log.info("3. Grouping: %d objects of 6+ pixels", len(dets))
 
-    ships = pd.read_csv(PROJECT_ROOT / f"data/processed/labels/{args.scene}.csv")
+    ships = pd.read_csv(area.labels / f"{args.scene}.csv")
     # Only AIS ships on open sea could have been detected: look up the mask.
     rows, cols = rasterio.transform.rowcol(transform, ships["x"], ships["y"])
     inside = (np.array(rows) >= 0) & (np.array(rows) < db.shape[0]) & \
@@ -91,7 +94,7 @@ def main() -> int:
     if args.matcher == "doppler":
         params = MatchParams.from_toml(PROJECT_ROOT / "configs/doppler_match.toml")
         geom = SceneGeometry(PROJECT_ROOT / f"data/raw/s1/{args.scene}.SAFE.zip")
-        ais_dir = PROJECT_ROOT / load_config(PROJECT_ROOT / "configs/dma_ais.toml")["output"]["processed_dir"]
+        ais_dir = area.ais_dir
         ais = pd.read_parquet(ais_dir / f"aisdk-{geom.mid_time:%Y-%m-%d}.parquet",
                               columns=["timestamp", "mmsi", "lat", "lon", "sog", "cog"])
         near = (ais["timestamp"] - geom.mid_time).abs() <= pd.Timedelta(minutes=6)
@@ -107,7 +110,7 @@ def main() -> int:
              "%d of %d open-sea AIS ships not detected",
              rule, n_match, len(matched) - n_match, len(missed), len(sea_ships))
 
-    out_csv = PROJECT_ROOT / f"data/processed/detections/{args.scene}.csv"
+    out_csv = area.detections / f"{args.scene}.csv"
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     matched.to_csv(out_csv, index=False)
 
@@ -138,7 +141,7 @@ def main() -> int:
     ax.set_xlabel("UTM 33N easting (km)")
     ax.set_ylabel("UTM 33N northing (km)")
     ax.set_title(f"Ship detection (CFAR k={args.k}) vs AIS, {args.scene[17:32]} UTC")
-    out_png = PROJECT_ROOT / f"outputs/{args.scene}_detections.png"
+    out_png = PROJECT_ROOT / f"outputs/{args.scene}{area.suffix}_detections.png"
     fig.savefig(out_png, dpi=120, bbox_inches="tight")
     print("Saved", out_png)
     return 0

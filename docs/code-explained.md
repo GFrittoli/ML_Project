@@ -2618,3 +2618,41 @@ scaler.update()
 
 At the end `model.backbone.state_dict()` (the backbone's weights only) is saved to `models/ssl_resnet18_backbone.pt`, and
 `train.py --arch resnet18_ssl` loads it with `model.backbone.load_state_dict(...)` before fine-tuning exactly like the ImageNet run.
+
+## 43. Metrics: `per_class_prf`, `scripts/class_report.py`, `scripts/detection_metrics.py`
+
+```python
+tp = np.array([np.sum((pred == c) & (y == c)) for c in classes], float)
+called = np.array([np.sum(pred == c) for c in classes], float)
+support = np.array([np.sum(y == c) for c in classes], float)
+precision = np.divide(tp, called, out=np.zeros_like(tp), where=called > 0)
+```
+For each type c: `tp` = ships that are c and were called c, `called` = all ships called c, `support` = all ships that are c.
+`np.divide(..., where=called > 0, out=zeros)` divides only where the denominator isn't 0 and leaves 0 elsewhere (a type never
+predicted has precision 0, not a division error). Recall = tp / support, F1 = 2PR/(P+R) the same way. `scores_of` now returns
+macro-F1 = mean of the four F1s, so every run, the bootstrap intervals and `paired_compare.py` include it automatically.
+
+`scripts/class_report.py --name N --tags A B ...` reloads each run's `test_predictions.npz` (no retraining), computes the
+summary with `summarise` and the per-class table seed by seed, and writes `outputs/runs/class_report_N.md/.json`.
+
+```python
+order = np.argsort(-scores)
+tp = np.cumsum(is_tp[order]); fp = np.cumsum(~is_tp[order])
+precision = tp / (tp + fp); recall = tp / n_true
+ap = float(np.sum(np.diff(np.concatenate([[0.0], recall])) * precision))
+```
+`detection_metrics.py`: sort detections from brightest to dimmest; `cumsum` counts, for each cut-off, how many kept detections are
+paired with AIS (tp) or not (fp). `n_true` is the number of open-sea AIS ships, so recall can't reach 1 if some were never detected.
+AP adds up precision × recall step (the area under the precision-recall curve). Truth: each image's AIS positions
+(`labels/<scene>.csv`) looked up in the sea mask with `rasterio.transform.rowcol` (metres → pixel), keeping those on open sea inside
+the image; `found` = the ship's MMSI appears among that image's detections.
+
+## 44. Hold-out straits: `src/straitwatch/areas.py` and `--area`
+
+`get_area(name)` returns where one strait's data lives: the training strait (`oresund`) keeps the old paths
+(`data/processed/s1`, `labels`, `detections`, `detections_all.csv`, `chips`); a hold-out strait listed in `configs/dma_ais.toml`
+under `[holdout.<name>]` gets the same layout under `data/processed/<name>/`, so its files can't mix into training.
+`overlay_ais.py`, `detect_ships.py`, `build_sea_mask.py`, `calibrate_scenes.py`, `process_scenes.py` and `make_chips.py` take
+`--area` (default `oresund`). `fetch_dma_ais.py` filters each day's zip once per area before deleting it.
+`process_scenes.py --min-coverage 0.6` skips images that cover too little of a hold-out area. `train.py --holdout <chips.npz>`
+scores every seed on the other strait's chips as well (never trained on), writing `holdout_predictions.npz` and `holdout_summary`.

@@ -11,11 +11,31 @@ from __future__ import annotations
 import numpy as np
 
 
+def per_class_prf(y, pred, classes=None) -> dict[str, np.ndarray]:
+    """Precision, recall and F1 of each class (one-vs-rest), and its support.
+
+    precision_k = TP_k / (TP_k + FP_k): of the ships CALLED k, the share that are k
+    recall_k    = TP_k / (TP_k + FN_k): of the ships that ARE k, the share called k
+    F1_k        = 2 precision_k recall_k / (precision_k + recall_k)
+    A class never predicted has precision 0 (and so F1 0) by convention.
+    """
+    classes = np.unique(y) if classes is None else np.asarray(classes)
+    tp = np.array([np.sum((pred == c) & (y == c)) for c in classes], float)
+    called = np.array([np.sum(pred == c) for c in classes], float)
+    support = np.array([np.sum(y == c) for c in classes], float)
+    precision = np.divide(tp, called, out=np.zeros_like(tp), where=called > 0)
+    recall = np.divide(tp, support, out=np.zeros_like(tp), where=support > 0)
+    s = precision + recall
+    f1 = np.divide(2 * precision * recall, s, out=np.zeros_like(tp), where=s > 0)
+    return {"precision": precision, "recall": recall, "f1": f1, "support": support}
+
+
 def scores_of(y, pred, true_len, pred_len) -> dict[str, float]:
-    """Accuracy, balanced accuracy (mean per-class recall), median length error (m)."""
-    per_class = [(pred[y == c] == c).mean() for c in np.unique(y)]
+    """Accuracy, balanced accuracy (mean per-class recall), macro-F1, median length error (m)."""
+    r = per_class_prf(y, pred)
     return {"accuracy": float((pred == y).mean()),
-            "balanced_accuracy": float(np.mean(per_class)),
+            "balanced_accuracy": float(np.mean(r["recall"])),
+            "macro_f1": float(np.mean(r["f1"])),
             "length_mae_median": float(np.median(np.abs(pred_len - true_len)))}
 
 

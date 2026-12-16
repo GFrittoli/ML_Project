@@ -23,7 +23,7 @@ import rasterio  # noqa: E402
 from pyproj import Transformer  # noqa: E402
 
 from straitwatch.ais_match import positions_at  # noqa: E402
-from straitwatch.dma_ais import load_config  # noqa: E402
+from straitwatch.areas import get_area  # noqa: E402
 from straitwatch.s1_crop import UTM33N, crop_to_aoi  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -42,23 +42,24 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("safe_zip")
-    parser.add_argument("--config", default=str(PROJECT_ROOT / "configs/dma_ais.toml"))
+    parser.add_argument("--area", default="oresund",
+                        help="strait: oresund (training) or a hold-out area from configs/dma_ais.toml")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         datefmt="%H:%M:%S")
 
-    cfg = load_config(args.config)
-    aoi = cfg["aoi"]
+    area = get_area(args.area)
+    aoi = area.aoi
     scene = Path(args.safe_zip).name.removesuffix(".SAFE.zip")
     when = scene_mid_time(scene)
 
-    tif = crop_to_aoi(args.safe_zip, aoi, PROJECT_ROOT / f"data/processed/s1/{scene}_vv_db.tif")
+    tif = crop_to_aoi(args.safe_zip, aoi, area.s1 / f"{scene}_vv_db.tif")
 
-    ais_file = PROJECT_ROOT / cfg["output"]["processed_dir"] / f"aisdk-{when:%Y-%m-%d}.parquet"
+    ais_file = area.ais_dir / f"aisdk-{when:%Y-%m-%d}.parquet"
     ships = positions_at(pd.read_parquet(ais_file), when)
     to_utm = Transformer.from_crs("EPSG:4326", UTM33N, always_xy=True)
     ships["x"], ships["y"] = to_utm.transform(ships["lon"].values, ships["lat"].values)
-    labels = PROJECT_ROOT / f"data/processed/labels/{scene}.csv"
+    labels = area.labels / f"{scene}.csv"
     labels.parent.mkdir(parents=True, exist_ok=True)
     ships.to_csv(labels, index=False)
     print(f"{len(ships)} ships at {when:%Y-%m-%d %H:%M:%S} UTC")
@@ -84,7 +85,7 @@ def main() -> int:
                  "interpolated to image time")
     ax.set_xlabel("UTM 33N easting (km)")
     ax.set_ylabel("UTM 33N northing (km)")
-    out_png = PROJECT_ROOT / f"outputs/{scene}_overlay.png"
+    out_png = PROJECT_ROOT / f"outputs/{scene}{area.suffix}_overlay.png"
     out_png.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_png, dpi=130, bbox_inches="tight")
     print("Saved", out_png)

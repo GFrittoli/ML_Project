@@ -15,3 +15,12 @@ lon_max = 13.10
 [output]
 raw_dir = "data/raw/dma_ais"            # downloaded daily zips (~570 MB each)
 processed_dir = "data/processed/dma_ais"  # filtered daily Parquet files
+
+# Extra areas filtered from the same daily zips (before the zip is deleted), kept
+# apart from the training data: used only to test the model on a strait it never saw.
+[holdout.great_belt]
+lat_min = 54.95
+lat_max = 55.80
+lon_min = 10.60
+lon_max = 11.30
+processed_dir = "data/processed/dma_ais_great_belt"

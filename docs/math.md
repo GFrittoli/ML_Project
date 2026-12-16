@@ -1107,3 +1107,59 @@ Paired, self-supervised − scratch: accuracy +3.2 [−1.8, +8.0], balanced **+4
 length −0.6 m [−2.2, +0.7]. It's the best model so far on all three scores, and the first to clearly lift balanced accuracy above the
 ~50% where every other model stopped. The interval only just touches 0, and this is one comparison among many (§26), so treat it as
 promising, to be confirmed with the bigger dataset. Pretraining on **radar** chips helps where pretraining on **photos** didn't.
+
+## 34. Precision, recall, F1 and AP: every metric, for both stages
+
+The project has two stages, and each gets its own scores.
+
+### Classifier (ship type)
+
+For type k, count over the test ships: TP_k (is k, called k), FP_k (called k, is not), FN_k (is k, called something else).
+
+- precision_k = TP_k / (TP_k + FP_k): "when the model says Tanker, how often is it right?"
+- recall_k = TP_k / (TP_k + FN_k): "of the real tankers, how many did it find?" (the diagonal of the row-normalised confusion matrix)
+- F1_k = 2·P·R / (P + R): the harmonic mean, high only when both are high.
+- **macro-F1** = mean of F1_k over the 4 types (each type counts once, like balanced accuracy = mean of recall_k).
+- **accuracy** = Σ TP_k / N (each ship counts once, so dominated by Cargo).
+
+Every run now reports all of them (`scores_of` adds macro-F1; `scripts/class_report.py` gives the per-class table from saved predictions).
+Test set, 198 ships, 5-seed mean ± seed sd [95% bootstrap interval]:
+
+| run | accuracy % | balanced accuracy % | macro-F1 |
+|---|---|---|---|
+| small CNN (s0_vvvh_abs) | 56.0 ± 2.6 [49.8, 61.9] | 51.7 ± 1.5 [45.1, 58.5] | 0.502 [0.439, 0.564] |
+| ResNet-18 from scratch | 58.2 ± 1.3 [52.4, 63.9] | 50.7 ± 1.8 [44.3, 57.3] | 0.498 [0.434, 0.560] |
+| ResNet-18 ImageNet | 60.7 ± 2.9 [55.7, 66.2] | 52.1 ± 3.0 [45.8, 58.5] | 0.516 [0.447, 0.578] |
+| **ResNet-18 self-supervised** | **61.4 ± 1.2 [55.1, 67.7]** | **55.3 ± 1.3 [48.2, 62.5]** | **0.536 [0.464, 0.606]** |
+| random forest | 56.8 ± 0.6 [49.8, 63.5] | 48.2 ± 0.4 [40.4, 56.2] | 0.477 [0.393, 0.556] |
+| CNN without class weights | 62.5 ± 0.7 [56.0, 68.9] | 43.5 ± 1.0 [37.9, 49.5] | 0.414 [0.350, 0.478] |
+
+Per class, precision / recall / F1 (%, %, 0–1), test ships in brackets:
+
+| run | Cargo (106) | Tanker (39) | Passenger (22) | Other (31) |
+|---|---|---|---|---|
+| ResNet-18 self-supervised | 81.6 / 65.8 / 0.73 | 41.5 / 71.3 / 0.52 | 32.9 / 22.7 / 0.27 | 63.8 / 61.3 / 0.63 |
+| CNN without class weights | 63.1 / 95.3 / 0.76 | 0.0 / 0.0 / 0.00 | 35.3 / 17.3 / 0.23 | 73.1 / 61.3 / 0.67 |
+
+The unweighted model has the highest accuracy and the lowest macro-F1: accuracy rewards the lazy answer, macro-F1 punishes it.
+Tankers: the best model finds 71% of them but only 42% of its "Tanker" calls are right (many are Cargo or Passenger ships), which is the
+price of class weights (§17): they buy recall on rare types with precision.
+
+### Detector (is there a ship?)
+
+Truth = AIS ships on open sea at image time; TP = detection paired with AIS, FP = moving detection without AIS, FN = open-sea AIS ship
+with no detection. A dark vessel counts as FP, so **precision is a lower bound**.
+
+**Precision–recall curve and AP.** Each detection has a score (its peak brightness, dB). Sort detections by score; keeping the top n gives
+precision P_n and recall R_n. AP = Σ_n (R_n − R_{n−1}) P_n, the area under the curve. Some AIS ships are never detected, so recall stops at
+R_max < 1 and AP ≤ R_max. (mAP, "mean AP", averages AP over classes and IoU thresholds for box detectors; with one class, "ship", and a
+distance gate instead of IoU, AP is the right number.)
+
+| images | TP | FP | FN | precision | recall | F1 | AP |
+|---|---|---|---|---|---|---|---|
+| all 46 | 1214 | 1135 | 716 | 51.7% | 62.9% | 0.57 | 0.56 |
+| 9 test dates (November) | 200 | 134 | 33 | 59.9% | 85.8% | 0.71 | 0.77 |
+
+Recall by AIS length, all images: < 25 m 23% (714 ships), 25–50 m 63%, 50–100 m 94%, 100–200 m 95%, > 200 m 94%. The detector finds
+almost every ship over 50 m; the missed ones are small boats near the 20 m resolution limit. That's also why November scores higher:
+fewer leisure boats in winter.

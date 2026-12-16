@@ -17,7 +17,7 @@ import sys
 import time
 from pathlib import Path
 
-from straitwatch.dma_ais import load_config
+from straitwatch.areas import get_area
 from straitwatch.s1_crop import crop_to_aoi
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -27,10 +27,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--pols", nargs="+", default=["vv", "vh"])
+    parser.add_argument("--area", default="oresund",
+                        help="strait: oresund (training) or a hold-out area from configs/dma_ais.toml")
     args = parser.parse_args()
 
-    aoi = load_config(PROJECT_ROOT / "configs/dma_ais.toml")["aoi"]
-    s1 = PROJECT_ROOT / "data/processed/s1"
+    area = get_area(args.area)
+    aoi, s1 = area.aoi, area.s1
     scenes = sorted(p.name.removesuffix("_vv_db.tif") for p in s1.glob("*_vv_db.tif"))
     print(f"{len(scenes)} scenes")
     for i, scene in enumerate(scenes, 1):
