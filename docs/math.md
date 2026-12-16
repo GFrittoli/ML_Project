@@ -836,3 +836,107 @@ like balanced accuracy or the median length error.
 **Reading a comparison.** Two runs use the *same* 198 ships, so their difference is less noisy than
 each interval suggests (the shared ships cancel). Still, a difference smaller than about one seed sd is
 not evidence of anything.
+
+## 26. Paired comparison: is run B really better than run A?
+
+Each run's own 95% interval is about ± 7 points wide (§25), so two runs' intervals nearly always
+overlap. That doesn't mean they're equal. Both runs were scored on the **same** 198 ships, and most of
+the interval's width comes from *which* ships are in the test set: a set with many easy ferries
+flatters every model alike. So we resample the ships **once** and score both runs on the same draw,
+then look at the difference:
+
+$$\Delta^{(b)} = \text{score}_B(\text{draw } b) - \text{score}_A(\text{draw } b), \qquad b = 1 \dots 5000$$
+
+The 2.5th and 97.5th percentiles of the Δ's give a 95% interval for the difference. The shared luck
+cancels, so this interval is much narrower than either run's own. If it excludes 0, B's advantage is
+unlikely to be test-set luck. The share of draws where B did *not* win reads like a one-sided p-value.
+
+**Caveat.** We compared about 10 runs on the same test set. With 10 tries, one of them
+can show "p < 0.05" by luck alone, so effects near the edge (p around 0.03) are suggestive, not proven.
+
+## 27. The simple models: logistic regression, decision trees, forests, boosting
+
+All four take the 9 numbers per ship (code-explained §29) instead of the pixels.
+
+**Logistic regression.** For each class k, a weighted sum of the (standardised) numbers,
+$s_k = b_k + \sum_j w_{kj} x_j$, then softmax and cross-entropy (§17): it's the CNN's last layer
+alone, with hand-made inputs instead of learnt ones. It can only draw **straight** boundaries:
+"more length *and* more VH → Tanker" is fine, "Tanker if length is between 150 and 250 m" is not.
+
+**Decision tree.** A chain of yes/no questions on one number at a time ("log length > 4.4?"). At each
+step it picks the question that best separates the classes (largest drop in **Gini impurity**,
+$G = 1 - \sum_k p_k^2$, which is 0 when a group is all one class and 0.75 for 4 equal classes).
+A depth-2 tree on length alone is our "length rule". It learnt cuts at **58 m, 87 m and 165 m**:
+below 58 m → Other (tugs, fishing, pleasure), 58–87 m → Passenger, 87–165 m → mostly Cargo,
+above 165 m → Tanker. That rule alone gets 42% balanced accuracy.
+
+**Random forest.** 300 trees, each grown on a bootstrap resample of the ships and, at each split, allowed
+to look at only a random subset of the numbers. Each tree overfits in its own way; their **vote**
+averages the mistakes out (the variance of an average of n weakly related guesses shrinks roughly like 1/n).
+
+**Gradient boosting.** Trees added one after another: tree t is fitted to what trees 1…t−1 still get
+wrong (the gradient of the loss), and added with a small weight (learning rate 0.05). 200 small trees
+(depth ≤ 3) build a flexible model one cautious step at a time.
+
+**Which numbers matter (forest importances).** Measured length 0.19, width 0.14, number of bright pixels 0.13,
+VV peak 0.13, contrast 0.10, VH peak 0.09, sea VV/VH 0.07 each, VH/VV ratio 0.06. Size dominates, but all
+nine numbers carry some information.
+
+## 28. Learning curves: would more data help?
+
+Train on 25%, 50%, 75% and 100% of the training **dates** (3 random subsets each), always test on the same
+198 November ships, and plot score against training size. A curve still climbing at the right edge says
+"more data would help this model"; a flat curve says "this model has learnt what its input can give".
+
+## 29. Results of steps 1–3 and the small-data study (2026-12-16)
+
+Same 198 November test ships (9 dates) for everything; CNN runs are 5 seeds (mean ± seed sd);
+the 95% intervals are the bootstrap of §25.
+
+| run | accuracy | balanced accuracy | median length error |
+|---|---|---|---|
+| always Cargo / chance / always median | 53.5% | 25% | 28.5 m |
+| baseline CNN (raw dB, VV, median removed) | 49.2 ± 1.5% | 45.5 ± 1.0% | 22.9 ± 2.0 m |
+| step 1a: σ0, median removed | 48.0 ± 2.3% | 44.6 ± 1.5% | 22.1 ± 2.7 m |
+| step 1b: σ0, absolute brightness | 54.2 ± 0.8% | 52.3 ± 2.2% | 17.6 ± 1.0 m |
+| step 2: σ0 absolute, VV + VH | 56.0 ± 2.6% | 51.7 ± 1.5% | 16.4 ± 1.6 m |
+| step 3: + measured length and width | 54.2 ± 1.3% | 51.2 ± 1.5% | 17.4 ± 1.8 m |
+| step 2 without class weights | 62.5 ± 0.7% | 43.5 ± 1.0% | 16.0 ± 1.3 m |
+| step 2 without augmentation | 59.0 ± 1.7% | 52.9 ± 1.0% | 19.6 ± 1.6 m |
+| length rule (depth-2 tree) | 42.4% | 42.4% | 22.2 m |
+| logistic regression, 9 numbers | 48.5% | 47.6% | 15.8 m |
+| random forest, 9 numbers | 56.8 ± 0.6% | 48.2 ± 0.4% | **11.6 ± 0.1 m** |
+| gradient boosting, 9 numbers | **57.6%** | 48.3% | 13.3 m |
+
+Paired differences (§26, 95% intervals):
+
+| comparison | Δ accuracy | Δ balanced acc. | Δ length error |
+|---|---|---|---|
+| σ0 median − baseline | −1.2 [−2.8, +0.5] | −0.9 [−3.1, +1.3] | −0.8 m [−2.3, +0.6] |
+| **σ0 absolute − baseline** | **+5.1 [+0.6, +9.6]** | **+6.8 [+1.9, +11.8]** | **−5.3 m [−8.2, −2.3]** |
+| VV+VH − VV (both σ0 absolute) | +1.7 [−3.0, +6.5] | −0.6 [−6.6, +5.4] | −1.2 m [−3.4, +0.6] |
+| + length/width − without | −1.7 [−4.1, +0.6] | −0.5 [−2.7, +1.9] | +1.0 m [−0.4, +2.7] |
+| no class weights − with | +6.6 [−0.4, +13.3] | **−8.2 [−13.4, −3.3]** | −0.4 m [−1.3, +1.2] |
+| no augmentation − with | +3.0 [−0.8, +7.1] | +1.3 [−2.8, +5.8] | **+3.2 m [+1.4, +4.8]** |
+| forest − best CNN | +0.8 [−6.1, +7.6] | −3.4 [−11.8, +4.7] | **−4.8 m [−7.2, −1.7]** |
+| boosting − best CNN | +1.6 [−5.7, +8.4] | −3.4 [−11.7, +4.5] | **−3.1 m [−6.5, −0.8]** |
+
+What this says:
+1. **Calibration only matters if the absolute level is kept** (§22). With the chip median removed it changes
+   nothing; with absolute σ0 every score improves, and the paired intervals exclude 0. The physical
+   brightness of a ship is real information that the old normalisation threw away.
+2. **VH and the measured size add nothing measurable on top** for the CNN. VH helps tankers (recall 31% → 49%)
+   but costs passenger ships; overall the difference is within noise.
+3. **Class weights trade plain accuracy for balanced accuracy.** Without them the network answers "Cargo" more often:
+   62.5% accuracy, but the rare classes suffer (balanced −8 points). Keep them, since the goal is to recognise every type.
+4. **Augmentation mainly helps the length.** Without rotations/mirrors the length error grows by 3 m.
+5. **Nine hand-made numbers do as well as the CNN on class, and better on length.** A forest gets 11.6 m against the
+   CNN's 16.4 m, and the interval excludes 0. With ~1000 ships, the CNN can't yet learn more than a few good measurements.
+6. **The learning curve says the CNN is still data-hungry and the trees are not.** From 247 → 998 training ships
+   the CNN goes from 45.7% → 51.7% balanced accuracy and from 28.1 → 16.4 m length error, still rising at the right edge.
+   The forest and boosting are nearly flat (length 13.0 → 11.6 m). More images should help the CNN; for the trees,
+   better *numbers* are needed instead.
+
+Figures: [`figures/steps123_comparison.png`](figures/steps123_comparison.png),
+[`figures/study_comparison.png`](figures/study_comparison.png),
+[`figures/learning_curve.png`](figures/learning_curve.png) (descriptions in [`figures.md`](figures.md)).

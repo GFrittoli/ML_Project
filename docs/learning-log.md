@@ -22,3 +22,19 @@
   many clients don't all retry at the same instant. The wait resets to 1 s once
   messages flow again. An invalid API key is not retried, because retrying can't
   fix it.
+
+### Calibration, VH and the small-data study (2026-12-14 to 2026-12-16)
+
+- Renamed the package and environment `messina` → `straitwatch`: the tool is for any strait.
+  Øresund stays the training area because that's where free historical AIS exists.
+- σ0 calibration only helped once I stopped subtracting each chip's median: normalising
+  can throw away exactly the information you just added. Absolute brightness: +7 points
+  balanced accuracy, −5 m length error, and a paired bootstrap shows it isn't luck.
+- VH and feeding the measured length/width made no measurable difference to the CNN.
+- Error bars need two parts: seeds (training noise) and bootstrap over test ships (test noise).
+  Comparing two runs on the same ships should be **paired**: the shared luck cancels.
+- Dropping class weights raised plain accuracy (more "Cargo" answers) but lowered balanced
+  accuracy by 8 points. The metric you pick decides what "better" means.
+- A random forest on 9 hand-measured numbers beat the CNN on length (11.6 m vs 16.4 m) and tied on class.
+  The learning curve shows the CNN still improving with data while the trees have flattened.
+  Lesson: with ~1000 examples, try simple models first.

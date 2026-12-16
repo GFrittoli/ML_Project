@@ -37,6 +37,7 @@ import torch  # noqa: E402
 from torch import nn  # noqa: E402
 
 from straitwatch.chips import CLASSES, split_by_date  # noqa: E402
+from straitwatch.evaluate import baselines as simple_rules, confusion, scores_of, summarise  # noqa: E402
 from straitwatch.model import ShipNet, augment, class_weights  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -54,19 +55,12 @@ def predict(model, X, S, device):
     return torch.softmax(scores, 1).cpu().numpy(), np.exp(pred_logL.cpu().numpy())
 
 
-def scores_of(y, pred, true_len, pred_len):
-    """The numbers we report, for one set of predictions."""
-    per_class = [(pred[y == c] == c).mean() for c in range(K) if (y == c).any()]
-    return {"accuracy": float((pred == y).mean()),
-            "balanced_accuracy": float(np.mean(per_class)),
-            "length_mae_median": float(np.median(np.abs(pred_len - true_len)))}
-
-
 def train_one(seed, Xtr, Str, ytr, Ltr, Xte, Ste, yte, Lte, args, device):
     torch.manual_seed(seed)
     np.random.seed(seed)
     model = ShipNet(K, in_ch=Xtr.shape[1], n_scalars=Str.shape[1]).to(device)
-    ce = nn.CrossEntropyLoss(weight=class_weights(ytr.numpy(), K).to(device))
+    w = class_weights(ytr.numpy(), K).to(device) if args.class_weights else None
+    ce = nn.CrossEntropyLoss(weight=w)
     huber = nn.SmoothL1Loss()
     opt = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=1e-4)
     # Cosine schedule: big steps at the start, ever smaller steps at the end,
@@ -81,7 +75,8 @@ def train_one(seed, Xtr, Str, ytr, Ltr, Xte, Ste, yte, Lte, args, device):
             idx = order[start:start + args.batch]
             # Rotating/mirroring the image doesn't change length or width,
             # so the measured numbers go in unchanged.
-            scores, pred_logL = model(augment(Xtr[idx]).to(device), Str[idx].to(device))
+            xb = augment(Xtr[idx]) if args.augment else Xtr[idx]
+            scores, pred_logL = model(xb.to(device), Str[idx].to(device))
             loss = ce(scores, ytr[idx].to(device)) + args.length_weight * huber(
                 pred_logL, Ltr[idx].to(device))
             opt.zero_grad()
@@ -125,6 +120,14 @@ def main() -> int:
                              "while tuning on validation dates passed as --test-dates)")
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
     parser.add_argument("--bootstrap", type=int, default=2000)
+    parser.add_argument("--no-class-weights", dest="class_weights", action="store_false",
+                        help="plain cross-entropy (every ship counts the same)")
+    parser.add_argument("--no-augment", dest="augment", action="store_false",
+                        help="no random rotations/mirrors during training")
+    parser.add_argument("--train-dates-frac", type=float, default=1.0,
+                        help="use only this fraction of the training dates (learning curve); "
+                             "the dates are drawn at random with --dates-seed")
+    parser.add_argument("--dates-seed", type=int, default=0)
     args = parser.parse_args()
 
     d = dict(np.load(PROJECT_ROOT / "data/processed/chips" / args.chips))
@@ -134,6 +137,16 @@ def main() -> int:
     if args.channels is not None:
         X = X[:, args.channels]
     test = split_by_date(d["date"], args.test_dates)
+    if args.train_dates_frac < 1.0:
+        # Learning curve: keep a random subset of the training DATES (whole images),
+        # leave the test dates as they are.
+        train_dates = np.array(sorted(set(d["date"][~test])))
+        rng = np.random.default_rng(args.dates_seed)
+        n = max(1, round(args.train_dates_frac * len(train_dates)))
+        chosen = rng.choice(train_dates, n, replace=False)
+        use = test | np.isin(d["date"], chosen)
+        X, d = X[use], {k: (v[use] if v.ndim and len(v) == len(use) else v) for k, v in d.items()}
+        test = test[use]
     X = torch.tensor(X)
     y = torch.tensor(d["cls"], dtype=torch.long)
     logL = torch.tensor(np.log(d["length"]), dtype=torch.float32)
@@ -166,39 +179,21 @@ def main() -> int:
             (PROJECT_ROOT / "models").mkdir(exist_ok=True)
             torch.save(model.state_dict(), PROJECT_ROOT / f"models/shipnet_{args.tag}.pt")
 
-    # Baselines (need no learning).
-    majority = int(np.bincount(ytr.numpy()).argmax())
-    baselines = {
-        "always_majority_accuracy": float((y_te == majority).mean()),
-        "chance_balanced_accuracy": 1.0 / K,
-        "always_median_length_mae": float(np.median(np.abs(np.median(np.exp(Ltr.numpy()))
-                                                           - true_len))),
-    }
-
-    # Bootstrap over test ships: resample the 198 ships with replacement, rescore
-    # every seed on the same resample, average over seeds. The 2.5% and 97.5%
-    # points of those averages give a 95% interval for the test-set noise.
-    rng = np.random.default_rng(0)
-    names = list(per_seed[0])
-    boot = {k: [] for k in names}
-    for _ in range(args.bootstrap):
-        i = rng.integers(0, len(y_te), len(y_te))
-        s = [scores_of(y_te[i], p[i], true_len[i], ln[i]) for p, ln in zip(preds, lens)]
-        for k in names:
-            boot[k].append(np.mean([x[k] for x in s]))
-    summary = {k: {"mean": float(np.mean([s[k] for s in per_seed])),
-                   "seed_sd": float(np.std([s[k] for s in per_seed], ddof=1))
-                   if len(per_seed) > 1 else 0.0,
-                   "ci95": [float(np.percentile(boot[k], 2.5)),
-                            float(np.percentile(boot[k], 97.5))]} for k in names}
-    conf = np.zeros((K, K), int)
-    for p in preds:
-        for t, q in zip(y_te, p):
-            conf[t, q] += 1
+    # Simple rules (need no learning), then scores with error bars (math.md §25).
+    baselines = simple_rules(ytr.numpy(), y_te, np.exp(Ltr.numpy()), true_len, K)
+    majority = baselines["majority_class"]
+    per_seed, summary = summarise(y_te, true_len, preds, lens, n_boot=args.bootstrap)
+    names = list(summary)
+    conf = confusion(y_te, preds, K)
 
     out = PROJECT_ROOT / "outputs/runs" / args.tag
     out.mkdir(parents=True, exist_ok=True)
-    json.dump({"tag": args.tag, "chips": args.chips, "layers": int(X.shape[1]),
+    # Every seed's test predictions, so two runs can be compared ship by ship
+    # (scripts/paired_compare.py).
+    np.savez(out / "test_predictions.npz", y=y_te, true_len=true_len, preds=np.array(preds),
+             lens=np.array(lens), date=d["date"][test], mmsi=d["mmsi"][test])
+    json.dump({"tag": args.tag, "chips": args.chips, "class_weights": args.class_weights,
+               "augment": args.augment, "train_dates_frac": args.train_dates_frac, "layers": int(X.shape[1]),
                "scalars": int(S.shape[1]), "n_train": int(len(ytr)), "n_test": int(len(yte)),
                "test_dates": args.test_dates, "seeds": args.seeds, "epochs": args.epochs,
                "lr": args.lr, "per_seed": per_seed, "summary": summary,

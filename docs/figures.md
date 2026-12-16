@@ -289,3 +289,43 @@ black is the Doppler shift itself (removing it helps every pair). The difference
 matcher: the black tail beyond ~200 m is pairs the new gate rejects. Right: good = the green circle inside the dashed
 ellipse, near the blue dot. Here both blobs belong to the same ship (68–120 m apart in all 8 such cases),
 so the label doesn't change, but the chip is now centred on the bright hull instead of a faint fragment.
+
+---
+
+## Run figures (from 2026-12-14): `outputs/runs/<tag>/`
+
+Every `scripts/train.py --tag NAME` run writes two figures to `outputs/runs/NAME/`:
+
+**`training_curves.png`**: seed 0's training, one point per epoch.
+Left: training loss (cross-entropy + Huber on log length, no unit). Middle: class accuracy, train (blue) and
+test (orange), as a fraction 0–1; dashed grey = always the majority class. Right: median |predicted − AIS length|
+in metres, train and test; dashed grey = always the median length. A gap that grows between train and test means overfitting.
+
+**`test_results.png`**: left, the confusion matrix summed over all seeds, shown as **row fractions**: row = true
+class (AIS), column = predicted, each cell = share of that true class's test ships (rows add to 100%); the
+colourbar runs 0–1. The diagonal is each class's recall. Right: predicted vs AIS length (m) for seed 0, one dot per
+test ship; dashed black = perfect prediction. Copy of the best CNN's: [`figures/best_cnn_test_results.png`](figures/best_cnn_test_results.png).
+
+## `outputs/runs/comparison_<name>.png` (`scripts/compare_runs.py`)
+
+Copies: [`figures/steps123_comparison.png`](figures/steps123_comparison.png) (steps 1–3),
+[`figures/study_comparison.png`](figures/study_comparison.png) (steps, ablations and simple models).
+
+**Caption.** Several experiments on the same 198 November test ships.
+Three panels: class accuracy (fraction of test ships), balanced accuracy (mean of the four per-class recalls)
+and median length error (metres, lower is better). One bar per run (x axis, run names; `abl_` = ablation,
+`ladder_` = simple model on 9 measured numbers). Bar height = mean over 5 seeds; red dots = the single seeds
+(training noise); black error bar = 95% bootstrap interval over test ships (test-set noise); dashed grey =
+the rule that needs no learning (always Cargo 53.5%, chance 25%, always the median length 28.5 m).
+The simple models' dots coincide because they barely depend on the seed.
+**How to read it:** overlapping error bars do *not* mean two runs are equal; use the paired test (math.md §26).
+
+## `outputs/runs/learning_curve.png` (`scripts/learning_curve.py`)
+
+Copy: [`figures/learning_curve.png`](figures/learning_curve.png).
+
+**Caption.** Test scores against the number of training ships (x axis, 247 to 998), for the best CNN (blue),
+gradient-boosted trees (orange) and the random forest (green). Each point is the mean over 3 random subsets
+of training dates (25%, 50%, 75%, then all); the vertical bar is the spread (sd) between those subsets.
+Panels and dashed lines as in the comparison figure. **How to read it:** the CNN's lines still climb (balanced accuracy)
+and fall (length error) at the right edge, so it would gain from more images; the tree models are nearly flat.

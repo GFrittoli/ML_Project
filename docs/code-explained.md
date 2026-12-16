@@ -2197,3 +2197,138 @@ Reads the `metrics.json` of each experiment, prints one table row per run and dr
 the bar is the 5-seed mean, the black error bar the 95% bootstrap interval, the red dots the single seeds, and
 the dashed line the simple rule (always Cargo, chance, always the median length). `yerr=[lo, hi]` lets the bar be
 lopsided, because a bootstrap interval need not be symmetric.
+
+## 28. `src/straitwatch/evaluate.py`: one scorer for every model
+
+The scoring that used to live inside `train.py` moved here, so the CNN and the simple models
+(§30) are scored by exactly the same code.
+
+```python
+def scores_of(y, pred, true_len, pred_len):
+    per_class = [(pred[y == c] == c).mean() for c in np.unique(y)]
+    return {"accuracy": ..., "balanced_accuracy": float(np.mean(per_class)),
+            "length_mae_median": float(np.median(np.abs(pred_len - true_len)))}
+```
+`np.unique(y)` lists the classes present among these ships; for each, `pred[y == c] == c` asks
+"of the ships that really are class c, which did we call c?", and `.mean()` turns that into a share (the
+class's **recall**). Balanced accuracy is the mean of those shares.
+
+```python
+def summarise(y, true_len, preds, lens, n_boot=2000, seed=0):
+    ...
+    for _ in range(n_boot):
+        i = rng.integers(0, len(y), len(y))
+```
+The bootstrap from §26, moved here unchanged. `baselines(...)` returns the three simple rules
+(always the most common class, chance, always the median length) and `confusion(...)` adds up the
+confusion matrix over seeds; `np.add.at(conf, (y, p), 1)` adds 1 at every (true, predicted) pair,
+counting repeated pairs correctly (plain `conf[y, p] += 1` would count a repeated pair only once).
+
+## 29. `src/straitwatch/features.py`: nine numbers per ship
+
+```python
+FEATURE_NAMES = ["log_length", "log_width", "peak_vv", "peak_vh", "sea_vv", "sea_vh",
+                 "contrast_vv", "ratio_vh_vv", "n_bright"]
+```
+Instead of 2 × 64 × 64 = 8192 pixel values, each ship is described by 9 numbers a radar person would
+look at: size (from `measure_blob`, §25), how bright the brightest spot is in VV and VH, how bright the
+sea around it is (the weather), how much the ship stands out, the VH/VV ratio at the ship (math.md §23),
+and how many pixels are bright.
+
+```python
+r, k = np.unravel_index(np.argmax(vv[box]), vv[box].shape)
+r, k = r + c - search, k + c - search
+near = np.s_[r - 1:r + 2, k - 1:k + 2]
+ratio = float(np.mean(vh[near] - vv[near]))
+```
+- `argmax` gives the position of the brightest VV pixel as one flat number; `unravel_index` turns it
+  back into (row, column) inside the 11×11 centre box, and adding `c - search` moves it to chip coordinates.
+- `near` is the 3×3 square around that peak. In dB, VH − VV is the log of the ratio VH/VV
+  (math.md §2: log(a/b) = log a − log b). Averaging 9 pixels makes it less grainy (speckle, math.md §3).
+- `np.log1p(n) = log(1 + n)` handles n = 0 without −∞.
+
+```python
+def features_from_abs_chips(X, pols, meas):
+    vv = X[:, pols.index("vv")] * 10.0 + SEA_REF_DB["vv"]
+```
+The absolute chips store (σ0 dB − reference) / 10, so × 10 + reference gives σ0 in dB back.
+
+## 30. `scripts/baseline_ladder.py`: simple models first
+
+A **ladder** of models, from the simplest to the most flexible, all scored on the same 198 test ships:
+
+```python
+"ladder_length_rule": (DecisionTreeClassifier(max_depth=2, class_weight="balanced"), LinearRegression(), L),
+"ladder_logreg": (make_pipeline(StandardScaler(), LogisticRegression(class_weight="balanced", ...)), ...),
+"ladder_forest": (RandomForestClassifier(300, min_samples_leaf=3, class_weight="balanced"), RandomForestRegressor(...)),
+"ladder_boost": (HistGradientBoostingClassifier(max_depth=3, learning_rate=0.05, max_iter=200), ...),
+```
+Each rung is a pair (classifier, length regressor) plus the columns it may use:
+- **length rule**: only the measured length. A depth-2 tree can draw at most 3 cut points, i.e. 4 length
+  bands, each answering one class; length = a straight-line fit of log AIS length on log measured length.
+- **logistic regression**: a weighted sum of the 9 numbers per class, then softmax (math.md §17 and §27).
+  `StandardScaler` first puts every number on a 0 ± 1 scale; `make_pipeline` glues the two steps, so the
+  scaling learnt on the training ships is reused unchanged on the test ships.
+- **random forest**: 300 decision trees, each grown on a random resample of the ships, voting (math.md §27).
+  `min_samples_leaf=3` stops a tree from making a rule for a single ship.
+- **gradient boosting**: 200 small trees (depth ≤ 3) added one after another, each correcting the
+  previous ones' mistakes a little (`learning_rate=0.05`).
+- `class_weight="balanced"` weighs each class by 1/frequency, like the CNN's weighted loss (§14). The
+  boosting classifier is given the same weights through `sample_weight=compute_sample_weight("balanced", ytr)`.
+
+```python
+clf.fit(Ftr[:, cols], ytr)
+reg.fit(Ftr[:, cols], ltr)
+preds.append(clf.predict(Fte[:, cols]))
+lens.append(np.exp(reg.predict(Fte[:, cols])))
+```
+`fit` learns from the training ships, `predict` answers for the test ships. Lengths are learnt as log
+metres (math.md §18) and turned back with `exp`. Five seeds change the randomness of the trees.
+Every rung writes `outputs/runs/<tag>/metrics.json` and `test_predictions.npz`, like `train.py`, so
+`compare_runs.py` and `paired_compare.py` treat them like CNN runs. The forest also saves
+`importances`: how much each number helped its trees split the classes.
+
+`--train-dates-frac`, `--dates-seed`, `--rungs` and `--suffix` exist for the learning curve (§32): they
+pick the same random subsets of training dates as `train.py` does.
+
+## 31. `scripts/paired_compare.py`: is B really better than A?
+
+```python
+order = np.lexsort((p["mmsi"], p["date"]))
+```
+Sorts the test ships by date, then MMSI, so ship number i is the same ship in every run.
+`lexsort` sorts by the *last* key first, hence the reversed order.
+
+```python
+draws = [rng.integers(0, n, n) for _ in range(args.bootstrap)]
+ref_boot = [seed_mean(ref, i) for i in draws]
+...
+diff = np.array([b[k] - a[k] for a, b in zip(ref_boot, boot)])
+lo, hi = np.percentile(diff, [2.5, 97.5])
+```
+The same 5000 resamples of ships are used for the reference run and the challenger, and we look at the
+**difference** on each resample (math.md §26). If the 95% interval of the difference excludes 0, the
+improvement is unlikely to come from which ships happened to be in the test set. `p_not_better` is the
+share of resamples where the challenger did not win. The script refuses to compare runs that were tested
+on different ships.
+
+`train.py` now also writes `test_predictions.npz` (every seed's class and length per test ship) for this.
+
+## 32. `scripts/learning_curve.py` and the new `train.py` options
+
+New `train.py` options:
+- `--no-class-weights`: plain cross-entropy (`weight=None`), every ship counts the same.
+- `--no-augment`: no random rotations/mirrors.
+- `--train-dates-frac 0.5 --dates-seed 1`: keep a random half of the training **dates**:
+  ```python
+  train_dates = np.array(sorted(set(d["date"][~test])))
+  chosen = rng.choice(train_dates, n, replace=False)
+  use = test | np.isin(d["date"], chosen)
+  ```
+  Whole dates are dropped (not single ships), for the same reason the test is split by date (math.md §19).
+  The test ships are always kept. `sorted` makes the date list the same on every run, so the same
+  `--dates-seed` picks the same dates in `train.py` and `baseline_ladder.py`.
+
+`learning_curve.py` reads the runs with 25%, 50% and 75% of the training dates (3 random subsets each)
+plus the full run, and plots each score against the number of training ships, one line per model
+(math.md §28).
