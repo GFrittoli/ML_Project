@@ -31,7 +31,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 def load(tag):
     p = np.load(PROJECT_ROOT / "outputs/runs" / tag / "test_predictions.npz")
     order = np.lexsort((p["mmsi"], p["date"]))   # same ship order for every run
-    return {k: (p[k][..., order] if k in ("preds", "lens") else p[k][order]) for k in p.files}
+    per_seed = {"preds": lambda a: a[:, order], "lens": lambda a: a[:, order],
+                "probs": lambda a: a[:, order, :]}
+    return {k: per_seed.get(k, lambda a: a[order])(p[k]) for k in p.files}
 
 
 def seed_mean(run, i):

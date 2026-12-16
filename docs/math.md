@@ -987,3 +987,84 @@ How to read it:
 4. **Length: about ×/÷ 1.5–1.7 at 90%**, e.g. a ship predicted at 150 m is between 100 and 225 m (forest: 101–224 m).
 
 Figures: [`figures/conformal_cnn.png`](figures/conformal_cnn.png), [`figures/conformal_boost.png`](figures/conformal_boost.png).
+
+## 31. Transfer learning: starting from ImageNet
+
+**Idea.** A network's first layers learn generic patterns (edges, blobs, textures); only the last layers are about
+the task. If a network has already learnt those generic layers on a huge dataset, we can start from its weights and
+**fine-tune** on our 828–998 ships, instead of learning everything from random numbers.
+
+**The pretrained network.** ResNet-18, trained on ImageNet: 1.28 million colour photos, 1000 everyday categories
+(about a dozen of them are boats, all optical side views). It has never seen a radar image, a Sentinel-1 scene or any of
+our ships or dates, so nothing about our test set can leak in. The weights only set the **starting point**. Training
+data, test ships and scoring are exactly as before, and the settings (30 epochs, learning rates) were fixed in advance.
+
+**The fair control.** ResNet-18 has 11.7 million weights against our ShipNet's ~73 thousand. To separate "bigger network"
+from "pretraining" we also train the **same ResNet-18 from random weights**.
+
+**Residual connections (why ResNet trains well).** Each block computes y = x + F(x): it learns a *correction* F to
+its input instead of a whole new representation. Gradients flow straight through the "+ x", so even deep networks keep learning.
+
+**Results (same 198 November test ships, 5 seeds each):**
+
+| run | accuracy | balanced accuracy | median length error |
+|---|---|---|---|
+| ShipNet, σ0 VV+VH (our best small CNN) | 56.0 ± 2.6% | 51.7 ± 1.5% | 16.4 ± 1.6 m |
+| ResNet-18 from random weights | 58.2 ± 1.3% | 50.7 ± 1.8% | **10.3 ± 0.8 m** |
+| ResNet-18 from ImageNet (transfer) | 60.7 ± 2.9% | 52.1 ± 3.0% | 17.6 ± 1.1 m |
+| random forest, 9 numbers | 56.8 ± 0.6% | 48.2 ± 0.4% | 11.6 ± 0.1 m |
+
+Paired differences (§26): ImageNet − scratch: accuracy +2.5 [−1.9, +7.2], balanced +1.4 [−3.3, +6.3],
+length **+7.4 m [+5.1, +9.3]** (worse). Scratch ResNet − ShipNet: length **−6.1 m [−7.9, −3.8]**.
+
+What this says:
+1. **Pretraining on photos doesn't help with ship type** (differences within noise) and **hurts length** by 7 m.
+   Photo features (colour, texture, object outlines under daylight) don't match radar speckle and bright point scatterers;
+   the network spends its training unlearning them. Transfer works best when the source images resemble the target ones,
+   which is why SAR ship datasets (xView3, OpenSARShip) would be the better source.
+2. **The bigger network itself helps length**: ResNet-18 from scratch reaches 10.3 m, the best so far (the forest has 11.6 m).
+   Its classes are no better than the small CNN's.
+3. Ship type stays stuck near 50% balanced accuracy for every model: CNNs, trees, pretrained or not. The limit seems to be
+   the information in a 10 m-resolution chip, not the model.
+
+## 32. Dark vessels: what is left when AIS explains nothing
+
+**The question.** 1135 moving detections over 46 images have no AIS partner. A dark ship (AIS off, broken, or not
+required) is one possibility; others are look-alikes. We rule those out one by one, then check how many *real* ships
+the checks would wrongly throw away.
+
+**Azimuth ambiguities ("ghosts").** The radar samples each target's Doppler history at the pulse rate PRF (≈ 1450–1720 Hz,
+one value per sub-swath). Sampling folds frequencies: energy at Doppler f also appears at f ± PRF. The processor maps
+Doppler to along-track time with the FM rate K_a (§17): a Doppler offset of PRF moves the echo by PRF / |K_a| seconds,
+i.e. along the ground by
+
+$$\Delta_{amb} = v_g \frac{\text{PRF}}{|K_a|} \approx \frac{\lambda R\,\text{PRF}\,v_g}{2 V^2}$$
+
+With v_g ≈ 6.7 km/s, PRF ≈ 1700 Hz and |K_a| ≈ 2300 Hz/s, that's about 5 km. Our 46 images give 4.4–5.6 km
+(median 5.2 km). The ghost is 20–30 dB fainter than its parent, so only very bright ships leave visible ones.
+
+**The data confirm it.** For every faint unpaired detection we measured its offset from every ≥ 10 dB brighter detection
+within 9 km, in the satellite's frame. Pairs within 300 m across track pile up at **±4.75 km along track** (figure
+`dark_ambiguity_offsets.png`), right on a predicted distance. Elsewhere the counts are flat.
+
+**The checks and how often they fire.**
+
+| reason (first that applies) | unpaired detections | share of real AIS ships it would wrongly remove |
+|---|---|---|
+| weak (< 8 pixels) | 265 | 3.6% |
+| AIS ship within 1.5 km, not paired | 122 | 13.8% |
+| fragment of a brighter ship within 300 m | 120 | 2.2% |
+| azimuth ambiguity | 68 | 0.3% |
+| image edge (< 1 km) | 16 | 0.2% |
+| **dark candidate** | **544** | — |
+
+**Injection test (recall).** We ran the same checks on the 1214 AIS-paired moving ships, as if their AIS were missing.
+82.4% survive. So the checks keep about 4 of 5 real ships; the "AIS nearby" check costs the most (busy lanes). If every
+candidate were real, the true number of dark ships would be about 544 / 0.824 ≈ 660. That's an upper estimate, because
+the checks' **precision** (how many candidates are clutter) can't be measured without ground truth.
+
+**What the candidates look like.** About 8.5 per image (median). Median measured length 54 m against 143 m for AIS ships
+(the measurement overestimates small objects, §24, so the true sizes are smaller). The forest calls 89% of them "Other" (small
+craft), and 48% sit within 1.5 km of land (AIS ships: 32%), with clusters off harbours and marinas. Most "dark" objects
+are therefore small boats that aren't required to carry AIS (fishing boats under 15 m, pleasure craft), plus some
+near-shore clutter. Only 36% get a single-type answer at 90% confidence: these are uncertain calls.

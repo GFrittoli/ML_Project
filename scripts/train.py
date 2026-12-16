@@ -38,7 +38,7 @@ from torch import nn  # noqa: E402
 
 from straitwatch.chips import CLASSES, split_by_date  # noqa: E402
 from straitwatch.evaluate import baselines as simple_rules, confusion, scores_of, summarise  # noqa: E402
-from straitwatch.model import ShipNet, augment, class_weights  # noqa: E402
+from straitwatch.model import ResNetShip, ShipNet, augment, class_weights  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # All November images: 198 ships, the test set of run 2B onwards.
@@ -58,11 +58,21 @@ def predict(model, X, S, device):
 def train_one(seed, Xtr, Str, ytr, Ltr, Xte, Ste, yte, Lte, args, device):
     torch.manual_seed(seed)
     np.random.seed(seed)
-    model = ShipNet(K, in_ch=Xtr.shape[1], n_scalars=Str.shape[1]).to(device)
+    if args.arch == "shipnet":
+        model = ShipNet(K, in_ch=Xtr.shape[1], n_scalars=Str.shape[1]).to(device)
+    else:
+        model = ResNetShip(K, pretrained=args.arch == "resnet18_imagenet").to(device)
     w = class_weights(ytr.numpy(), K).to(device) if args.class_weights else None
     ce = nn.CrossEntropyLoss(weight=w)
     huber = nn.SmoothL1Loss()
-    opt = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=1e-4)
+    if args.arch == "resnet18_imagenet":
+        # Fine-tuning: the pretrained layers move slowly (they already know useful
+        # patterns), the new output layers learn 10x faster.
+        heads = [p for n, p in model.named_parameters() if not n.startswith("backbone")]
+        opt = torch.optim.Adam([{"params": model.backbone.parameters(), "lr": args.lr},
+                                {"params": heads, "lr": 10 * args.lr}], weight_decay=1e-4)
+    else:
+        opt = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=1e-4)
     # Cosine schedule: big steps at the start, ever smaller steps at the end,
     # so the weights settle instead of jumping around until the last epoch.
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
@@ -106,6 +116,9 @@ def main() -> int:
     parser.add_argument("--tag", required=True, help="name of this experiment (output folder)")
     parser.add_argument("--channels", type=int, nargs="*", default=None,
                         help="which image layers to use (default: all in the file)")
+    parser.add_argument("--arch", choices=["shipnet", "resnet18_imagenet", "resnet18_scratch"],
+                        default="shipnet", help="our small CNN, or ResNet-18 pretrained on "
+                        "ImageNet (transfer learning), or the same ResNet-18 from random weights")
     parser.add_argument("--scalars", action="store_true",
                         help="also give the network the measured log length and log width")
     parser.add_argument("--epochs", type=int, default=60)
@@ -212,7 +225,7 @@ def main() -> int:
                  mmsi=d["mmsi"][calib])
     json.dump({"tag": args.tag, "chips": args.chips, "class_weights": args.class_weights,
                "augment": args.augment, "train_dates_frac": args.train_dates_frac,
-               "calib_dates": args.calib_dates, "layers": int(X.shape[1]),
+               "calib_dates": args.calib_dates, "arch": args.arch, "layers": int(X.shape[1]),
                "scalars": int(S.shape[1]), "n_train": int(len(ytr)), "n_test": int(len(yte)),
                "test_dates": args.test_dates, "seeds": args.seeds, "epochs": args.epochs,
                "lr": args.lr, "per_seed": per_seed, "summary": summary,

@@ -46,3 +46,14 @@
   Calibrating on October and testing on November cost ~4 points of coverage.
 - At 90% the sets hold 2–3 of the 4 types: the honest measure of how unsure the model is.
 - An overall guarantee can hide a failing class (Passenger covered 36%); per-class thresholds fix it.
+
+### Transfer learning and dark vessels (2026-12-16)
+
+- Transfer learning = starting from weights learnt on another dataset. It isn't cheating as long as nothing about
+  the test ships leaks in and the settings aren't tuned on test scores. Always compare with the same network
+  from random weights, or you can't tell "pretraining" from "bigger network".
+- ImageNet photos didn't help radar chips (type: no change; length: 7 m worse). Source and target must look alike.
+  The bigger ResNet from scratch gave the best length so far (10.3 m).
+- Dark vessels: most unpaired detections have ordinary explanations. Radar ghosts appeared exactly where the physics
+  predicts (±4.75 km along track). An injection test (pretend real ships lost their AIS) measures how many real dark ships
+  the filters keep: 82%. Precision can't be measured without ground truth.

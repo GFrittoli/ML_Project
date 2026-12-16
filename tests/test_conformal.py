@@ -37,3 +37,16 @@ def test_length_interval_factor():
     q = calibrate_length(np.array([100., 100, 100]), np.array([50., 100, 200]), 0.25)
     lo, hi = length_interval(np.array([100.0]), q)
     assert np.isclose(hi[0] / 100, 2.0) and np.isclose(lo[0], 50.0)
+
+
+def test_dark_explain_flags():
+    import pandas as pd
+    from straitwatch.dark import ambiguity_offsets, explain, first_reason
+    assert np.isclose(ambiguity_offsets(6700.0, -2300.0, [1700.0])[0], 6700 * 1700 / 2300)
+    others = pd.DataFrame({"x": [0.0, 5000.0, 20000.0], "y": [0.0, 0.0, 20000.0],
+                           "peak_db": [70.0, 50.0, 50.0], "n_pixels": [100, 10, 10]})
+    cands = others.iloc[[1, 2]]
+    # heading 90 deg: flight direction = east, so (5000, 0) is 5 km along track from the bright ship
+    f = explain(cands, others, np.empty((0, 2)), 90.0, np.array([5000.0]), (-50000, -50000, 50000, 50000))
+    assert f.loc[1, "ambiguity"] and not f.loc[2, "ambiguity"]
+    assert first_reason(f).tolist() == ["ambiguity", "dark candidate"]

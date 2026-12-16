@@ -342,3 +342,34 @@ threshold; orange squares = per-class thresholds; green triangles = length inter
 guarantee holds within noise. **Middle, "price of confidence":** y = mean number of ship types in the set (0–4) for each
 requested confidence; asking for more confidence makes the sets bigger. **Right:** coverage at 90% for each true type,
 blue = one threshold, orange = per-class; dashed = the 90% target. A bar far below the line is a class the method fails.
+
+## `outputs/runs/comparison_transfer.png` (`scripts/compare_runs.py --name transfer`)
+
+Copy: [`figures/transfer_comparison.png`](figures/transfer_comparison.png). Same layout as the other comparison figures: the
+old baseline CNN, the best small CNN (`s0_vvvh_abs`), ResNet-18 from random weights (`resnet18_scratch`), ResNet-18
+fine-tuned from ImageNet (`resnet18_imagenet`), random forest and gradient boosting, on the 198 November test ships.
+
+## `outputs/dark/ambiguity_offsets.png` (`scripts/dark_vessels.py`)
+
+Copy: [`figures/dark_ambiguity_offsets.png`](figures/dark_ambiguity_offsets.png).
+**Caption.** Where are the much brighter detections relative to each faint unpaired detection? Every pair (faint unpaired
+detection, detection ≥ 10 dB brighter within 9 km) over 46 images. **Left:** 2D histogram; x = along-track offset (km, along
+the satellite's flight direction), y = across-track offset (km, along the look direction); colour = number of pairs in each
+200 m × 200 m cell (white = none). **Right:** the pairs within 300 m across track, counted along track in 100 m bins (y = pairs
+per bin); red dashed lines = the ambiguity distance predicted from each image's PRFs and FM rate. **How to read it:** random
+neighbours would spread evenly; the two spikes at ±4.75 km on the predicted lines are radar ghosts of bright ships.
+
+## `outputs/dark/dark_map.png`
+
+Copy: [`figures/dark_map.png`](figures/dark_map.png).
+**Caption.** All 1135 unpaired moving detections from 46 images on one map. Axes: UTM zone 33N easting and northing (km);
+blue-grey = sea (shared sea mask), white = land. Colour = the first reason that explains a detection (grey fragment, purple
+ambiguity, green AIS ship nearby, olive image edge, light grey too weak); red, larger dots = dark candidates (nothing explains
+them). Counts in the legend. Clusters of red along the coast are near harbours and marinas.
+
+## `outputs/dark/dark_sizes_types.png`
+
+Copy: [`figures/dark_sizes_types.png`](figures/dark_sizes_types.png).
+**Caption.** Left: histogram of length measured on the image (m, log scale), AIS-paired ships (blue) vs dark candidates
+(orange), each normalised to area 1 (y = density). Right: share of ships per type; blue = AIS ships' true type, orange = the random
+forest's top guess for dark candidates. Dark candidates are smaller and mostly "Other" (small craft).

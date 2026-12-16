@@ -68,3 +68,39 @@ def class_weights(labels: np.ndarray, n_classes: int) -> torch.Tensor:
     counts = np.bincount(labels, minlength=n_classes).astype(float)
     w = np.where(counts > 0, counts.sum() / (n_classes * np.maximum(counts, 1)), 0.0)
     return torch.tensor(w, dtype=torch.float32)
+
+
+class ResNetShip(nn.Module):
+    """ResNet-18 (11 million weights, 18 layers) with our two output heads.
+
+    pretrained=True starts from the weights learnt on ImageNet (1.3 million
+    everyday photos, 1000 classes): transfer learning. pretrained=False starts
+    from random weights, to tell apart "a bigger network" from "pretraining".
+
+    ImageNet networks expect 3 colour layers. Our 2 radar layers become 3 as
+    (VV, VH, VH - VV): the third is the VH/VV ratio in dB, which is real extra
+    information rather than a copy. The 64x64 chip is enlarged to `size` pixels,
+    because ResNet shrinks its input 32 times (64 px would leave a 2x2 map).
+    """
+
+    def __init__(self, n_classes: int = 4, pretrained: bool = True, size: int = 128):
+        super().__init__()
+        from torchvision.models import ResNet18_Weights, resnet18
+
+        net = resnet18(weights=ResNet18_Weights.IMAGENET1K_V1 if pretrained else None)
+        net.fc = nn.Identity()          # drop ImageNet's 1000-class layer: keep 512 features
+        self.backbone = net
+        self.size = size
+        self.dropout = nn.Dropout(0.3)
+        self.class_head = nn.Linear(512, n_classes)
+        self.length_head = nn.Linear(512, 1)
+        self.n_scalars = 0
+
+    def forward(self, x: torch.Tensor, s: torch.Tensor | None = None):
+        if x.shape[1] == 2:
+            x = torch.cat([x, x[:, 1:2] - x[:, 0:1]], dim=1)   # VV, VH, VH - VV
+        elif x.shape[1] == 1:
+            x = x.repeat(1, 3, 1, 1)
+        x = nn.functional.interpolate(x, size=self.size, mode="bilinear", align_corners=False)
+        z = self.dropout(self.backbone(x))
+        return self.class_head(z), self.length_head(z).squeeze(1)

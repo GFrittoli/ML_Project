@@ -2411,3 +2411,91 @@ the set?), overall and per class; the mean **set size**; how many ships get a **
 often that answer is right; and how many sets have 0, 1, 2, 3 or 4 classes (`np.bincount`). The same is done
 for the length intervals (coverage and median width in metres). Then the whole thing is repeated for
 confidence levels 50%–95% to draw the figure (math.md §30, figures.md).
+
+## 36. `ResNetShip` in `model.py` and `--arch` in `train.py`: transfer learning
+
+```python
+net = resnet18(weights=ResNet18_Weights.IMAGENET1K_V1 if pretrained else None)
+net.fc = nn.Identity()
+```
+`torchvision` builds ResNet-18 (18 layers, 11.7 million weights). With `IMAGENET1K_V1` it loads the weights learnt on
+ImageNet: the file `resnet18-f37072fd.pth` (46.8 MB), downloaded once from download.pytorch.org into
+`~/.cache/torch/hub/checkpoints/`. The `f37072fd` in its name is the start of its SHA-256 checksum, and torchvision
+refuses a file that doesn't match. `weights=None` gives the same network with random weights (the control run).
+ImageNet's last layer (`fc`, 512 numbers → 1000 photo classes) is replaced by `nn.Identity()`, a layer that passes its
+input through unchanged, so the network now ends with 512 numbers per chip, and our two heads sit on top.
+
+```python
+if x.shape[1] == 2:
+    x = torch.cat([x, x[:, 1:2] - x[:, 0:1]], dim=1)   # VV, VH, VH - VV
+x = nn.functional.interpolate(x, size=self.size, mode="bilinear", align_corners=False)
+```
+- The first ResNet layer expects 3 layers (red, green, blue). We give it VV, VH and VH − VV (the VH/VV ratio in dB,
+  math.md §23), so the third layer carries real information. `x[:, 1:2]` keeps the layer axis (shape N×1×64×64)
+  so `cat` can stack it.
+- `interpolate` enlarges 64×64 to 128×128. ResNet halves the image 5 times (÷32): 64 px would leave a 2×2 map, too
+  coarse; 128 px leaves 4×4. Enlarging adds no information, it just gives the layers room to work.
+
+In `train.py`:
+```python
+if args.arch == "resnet18_imagenet":
+    heads = [p for n, p in model.named_parameters() if not n.startswith("backbone")]
+    opt = torch.optim.Adam([{"params": model.backbone.parameters(), "lr": args.lr},
+                            {"params": heads, "lr": 10 * args.lr}], weight_decay=1e-4)
+```
+Two **parameter groups** with different step sizes: the pretrained backbone moves slowly (1e-4), so it adapts
+without forgetting what it knows; the new heads (random at the start) learn 10× faster. `named_parameters`
+lists every weight with its name (`backbone.layer1.0.conv1.weight`, `class_head.weight`…), which is how we split them.
+`--arch resnet18_scratch` uses one group at 3e-4. Both ran 30 epochs, fixed in advance (no tuning on test scores).
+
+## 37. `src/straitwatch/dark.py`: ruling out look-alikes
+
+```python
+def ambiguity_offsets(ground_speed, fm_rate, prfs):
+    return np.abs(np.asarray(ground_speed)) * np.asarray(prfs) / np.abs(fm_rate)
+```
+The distance along track at which a bright ship leaves a faint "ghost" copy (math.md §32): one value per sub-swath
+PRF (the radar sends pulses at a slightly different rate in each of its 3 sub-swaths).
+
+```python
+az, rg = dx * ax + dy * ay, dx * rx + dy * ry
+much_brighter = opk >= c["peak_db"] + amb_db
+for a in np.atleast_1d(amb_m):
+    near_amb |= (np.abs(np.abs(az) - a) < amb_tol_m) & (np.abs(rg) < amb_range_tol_m)
+```
+For one candidate, `dx, dy` are its offsets to every other detection of the image. Projecting on the flight direction
+`(ax, ay)` and the look direction `(rx, ry)` (dot products) gives the offsets in the satellite's frame. A ghost sits
+about one ambiguity distance away **along track**, almost **0 across track**, and is much fainter (≥ 10 dB) than its parent.
+`|=` is "or-equals": the flag becomes True if any of the PRF distances matches.
+
+The other tests in `explain`:
+- `fragment`: a brighter detection within 300 m (`d > 1` excludes the candidate itself).
+- `ais_nearby`: an AIS ship that wasn't paired lies within 1.5 km.
+- `edge`: within 1 km of the image border, where the AIS box stops.
+- `weak`: fewer than 8 pixels.
+
+`dark_candidate` is True when none of them applies. `first_reason` gives each detection a single label, the first
+test in the list that explains it (the loop goes backwards so the earliest reason is written last and wins).
+
+## 38. `scripts/dark_vessels.py`: candidates, injection test, classification
+
+For each image: read the bounds of the crop, the geometry at the image centre (`SceneGeometry.at`: flight direction,
+ground speed, FM rate, §17), and the three PRFs from the annotation XML (`prfs_of`, a regular expression that finds every
+`<prf>…</prf>`). The unpaired AIS ships are those in `labels/<scene>.csv` whose MMSI was not paired.
+
+```python
+inj_rows.append(explain(real, D, free_ais, g["heading"], amb, bounds, ...))
+```
+The **injection test**: the same checks run on ships that *do* have AIS, as if it were missing. A real ship should
+survive; the share that does is the checks' recall (math.md §32).
+
+```python
+dist = distance_transform_edt(src.read(1) > 0) * 10.0
+```
+`distance_transform_edt` gives, for every sea pixel, the distance to the nearest land pixel (in pixels, × 10 m).
+It's stored as `dist_land_m`: not a reason to drop a detection, but a clue (harbours, marinas, piers).
+
+The classifier part retrains the random forest of §30 on the training dates, takes per-class conformal thresholds and the
+length threshold from the 7 calibration dates (§34), cuts σ0 VV and VH chips around every candidate, computes its 9
+numbers (§29) and writes the top guess, the 90% type set (`Cargo/Tanker`…), and the 90% length interval to
+`outputs/dark/dark_candidates.csv`. Three figures and `summary.json` go to `outputs/dark/` (figures.md).
