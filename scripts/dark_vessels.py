@@ -46,9 +46,8 @@ from straitwatch.features import features_from_abs_chips, ship_features  # noqa:
 from straitwatch.s1_geometry import SceneGeometry  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-from conformal_dates import CAL  # noqa: E402,F401
-       "2026-10-31"]
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
+from conformal_dates import CAL  # noqa: E402
 from train import DEFAULT_TEST  # noqa: E402
 
 
