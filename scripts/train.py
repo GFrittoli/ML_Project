@@ -61,11 +61,15 @@ def train_one(seed, Xtr, Str, ytr, Ltr, Xte, Ste, yte, Lte, args, device):
     if args.arch == "shipnet":
         model = ShipNet(K, in_ch=Xtr.shape[1], n_scalars=Str.shape[1]).to(device)
     else:
-        model = ResNetShip(K, pretrained=args.arch == "resnet18_imagenet").to(device)
+        model = ResNetShip(K, pretrained=args.arch == "resnet18_imagenet")
+        if args.arch == "resnet18_ssl":
+            # Start from the backbone learnt without labels on our own radar chips.
+            model.backbone.load_state_dict(torch.load(PROJECT_ROOT / args.ssl_weights))
+        model = model.to(device)
     w = class_weights(ytr.numpy(), K).to(device) if args.class_weights else None
     ce = nn.CrossEntropyLoss(weight=w)
     huber = nn.SmoothL1Loss()
-    if args.arch == "resnet18_imagenet":
+    if args.arch in ("resnet18_imagenet", "resnet18_ssl"):
         # Fine-tuning: the pretrained layers move slowly (they already know useful
         # patterns), the new output layers learn 10x faster.
         heads = [p for n, p in model.named_parameters() if not n.startswith("backbone")]
@@ -116,7 +120,10 @@ def main() -> int:
     parser.add_argument("--tag", required=True, help="name of this experiment (output folder)")
     parser.add_argument("--channels", type=int, nargs="*", default=None,
                         help="which image layers to use (default: all in the file)")
-    parser.add_argument("--arch", choices=["shipnet", "resnet18_imagenet", "resnet18_scratch"],
+    parser.add_argument("--ssl-weights", default="models/ssl_resnet18_backbone.pt",
+                        help="backbone from scripts/pretrain_ssl.py (for --arch resnet18_ssl)")
+    parser.add_argument("--arch", choices=["shipnet", "resnet18_imagenet", "resnet18_scratch",
+                                           "resnet18_ssl"],
                         default="shipnet", help="our small CNN, or ResNet-18 pretrained on "
                         "ImageNet (transfer learning), or the same ResNet-18 from random weights")
     parser.add_argument("--scalars", action="store_true",

@@ -1068,3 +1068,42 @@ the checks' **precision** (how many candidates are clutter) can't be measured wi
 craft), and 48% sit within 1.5 km of land (AIS ships: 32%), with clusters off harbours and marinas. Most "dark" objects
 are therefore small boats that aren't required to carry AIS (fishing boats under 15 m, pleasure craft), plus some
 near-shore clutter. Only 36% get a single-type answer at 90% confidence: these are uncertain calls.
+
+## 33. Self-supervised pretraining (SimCLR)
+
+**Idea.** Learn good features from images **without labels**, then fine-tune on the few labelled ships. The labels come
+from the data itself: two random alterations ("views") of the same chip should be recognised as the same thing.
+
+**The views** (code-explained §41) change what doesn't matter for "which object is this": position (random 64 px crop of
+an 80 px chip), orientation (rotation, mirror), overall level (±3 dB per layer) and speckle (fresh Gamma(4, 1/4) noise,
+mean 1, spread 50%). What survives all of them (length, shape, the bright scatterers, the VH/VV contrast) is what the network learns.
+
+**The loss (NT-Xent).** A batch of N chips gives 2N views, each mapped to a unit vector z. For view i with partner j:
+
+$$\ell_i = -\log \frac{\exp(z_i\cdot z_j/\tau)}{\sum_{k\neq i}\exp(z_i\cdot z_k/\tau)}$$
+
+It's a cross-entropy (§17) where the "classes" are the 2N − 1 other views and the right answer is the partner. z·z is the
+cosine similarity (−1 to 1); the temperature τ = 0.2 sharpens it. Random vectors would give ℓ ≈ ln(2N − 1) = ln 511 = 6.24
+for N = 256: that's the dashed line in the loss figure. We reached 2.51: the partner gets on average e^{−2.51} ≈ 8% of the
+probability among 511 candidates, 40 times more than chance.
+
+**Why a projection head.** The loss is computed on a 128-number projection of the 512 backbone features, and the head is thrown
+away afterwards. The head can discard information the game doesn't need (e.g. brightness level, which the views randomise) while the
+backbone keeps it, and that information can matter for the real task (absolute σ0 did, §29).
+
+**No leakage.** Unlabelled chips come only from the 30 training dates (3180 chips: 1696 moving detections, 298 fixed objects,
+1186 open-sea spots). The pretraining never sees a test or calibration date or any label. The fine-tuning is exactly the ImageNet
+run's (§31): same 998 ships, 30 epochs, learning rates fixed in advance.
+
+**Results (198 November test ships, 5 seeds):**
+
+| run | accuracy | balanced accuracy | median length error |
+|---|---|---|---|
+| ResNet-18 from random weights | 58.2 ± 1.3% | 50.7 ± 1.8% | 10.3 ± 0.8 m |
+| ResNet-18 from ImageNet | 60.7 ± 2.9% | 52.1 ± 3.0% | 17.6 ± 1.1 m |
+| **ResNet-18 self-supervised on our chips** | **61.4 ± 1.2%** | **55.3 ± 1.3%** | **9.7 ± 0.7 m** |
+
+Paired, self-supervised − scratch: accuracy +3.2 [−1.8, +8.0], balanced **+4.5 [−0.2, +9.5]** (better in 97% of resamples),
+length −0.6 m [−2.2, +0.7]. It's the best model so far on all three scores, and the first to clearly lift balanced accuracy above the
+~50% where every other model stopped. The interval only just touches 0, and this is one comparison among many (§26), so treat it as
+promising, to be confirmed with the bigger dataset. Pretraining on **radar** chips helps where pretraining on **photos** didn't.

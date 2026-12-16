@@ -2499,3 +2499,122 @@ The classifier part retrains the random forest of §30 on the training dates, ta
 length threshold from the 7 calibration dates (§34), cuts σ0 VV and VH chips around every candidate, computes its 9
 numbers (§29) and writes the top guess, the 90% type set (`Cargo/Tanker`…), and the 90% length interval to
 `outputs/dark/dark_candidates.csv`. Three figures and `summary.json` go to `outputs/dark/` (figures.md).
+
+## 39. `scripts/download_batch.sh`: a big download that can't fill the disk
+
+```bash
+free_gb() { df --output=avail -BG . | tail -1 | tr -dc '0-9'; }
+```
+`df` reports the free space of the disk holding the project; `--output=avail -BG` asks only for the free space in GB,
+`tail -1` drops the header line and `tr -dc '0-9'` deletes every character that isn't a digit, leaving e.g. `236`.
+
+```bash
+need=$(python -c "import math; print(math.ceil($size) + $MIN_FREE_GB)")
+if (( $(free_gb) < need )); then
+  echo "$(date +%T) STOP: ..."; break
+fi
+```
+Before each Sentinel-1 image the script checks that, after downloading it (its size, rounded up), at least `MIN_FREE_GB`
+(50) would still be free. If not, it stops instead of filling the disk. `(( … ))` is bash arithmetic.
+
+```bash
+mapfile -t DAYS < <(python -c "...")
+for ((s = 0; s < STREAMS; s++)); do
+  for ((i = s; i < ${#DAYS[@]}; i += STREAMS)); do mine+=("${DAYS[i]}"); done
+  ais_stream "$s" "${mine[@]}" > "logs/batch_ais_${s}.log" 2>&1 &
+done
+```
+`mapfile` reads the list of AIS days into an array. Days are dealt like cards: stream 0 gets days 0, 2, 4…, stream 1 gets
+1, 3, 5…. Each stream runs in the background (`&`), downloading and filtering one day at a time with `--delete-zip`, so it
+never holds more than one 570–820 MB zip. The final `wait` waits for both streams. The AIS filter reads each day's CSV in
+chunks (§1), so RAM stays low however big the file.
+
+## 40. `scripts/make_unlabelled_chips.py`: chips without labels
+
+```python
+dets = dets[~dets["date"].isin(DEFAULT_TEST + CAL)]
+```
+Only training dates: no test or calibration ship may influence any training step, not even without its label.
+`CAL` now lives in `scripts/conformal_dates.py`, so every script uses the same 7 dates.
+
+```python
+picks = [(r, c, "moving") for r, c in D.loc[~D["static"].astype(bool), ["row", "col"]].to_numpy()]
+s = static.sample(min(args.static_per_image, len(static)), random_state=args.seed)
+for r, c in sea_rc[rng.choice(len(sea_rc), args.sea_per_image, replace=False)]:
+```
+Three kinds of spots per image: every moving detection (ships with or without AIS, and their look-alikes); at most 10 fixed
+objects, since the same turbines would otherwise fill the pool; 40 random open-sea pixels (`np.argwhere(sea)` lists the row and
+column of every sea pixel, and `rng.choice(..., replace=False)` picks 40 different ones). Chips are 80×80, cut from the σ0
+VV and VH images with the absolute normalisation, the same scale as the labelled chips.
+
+## 41. `src/straitwatch/ssl.py`: SimCLR
+
+```python
+def sar_views(x, crop=64, max_db_shift=3.0, looks=4.0):
+    i = torch.randint(0, s - crop + 1, (n,), device=x.device)
+    rows = (i[:, None] + torch.arange(crop, device=x.device))[:, :, None]
+    cols = (j[:, None] + torch.arange(crop, device=x.device))[:, None, :]
+    v = x[torch.arange(n)[:, None, None, None], torch.arange(c)[None, :, None, None],
+          rows[:, None], cols[:, None]]
+```
+A random 64×64 window from each 80×80 chip, done for the whole batch at once on the GPU with **advanced indexing**: four
+index arrays (chip, layer, row, column) that broadcast to shape (n, c, 64, 64), each element saying which pixel to fetch.
+`i[:, None] + arange(crop)` turns each start row into the 64 rows of its window.
+
+```python
+v = torch.rot90(v, k, dims=(2, 3))
+v = v + (torch.rand(n, c, 1, 1) * 2 - 1) * max_db_shift / 10.0
+speckle = gamma.sample(v.shape).clamp_min(1e-3)
+return v + 10.0 * torch.log10(speckle) / 10.0
+```
+Then a rotation/mirror, a random brightness offset of up to ±3 dB per layer (the chips store dB / 10, hence `/ 10`), and new
+**speckle**: radar intensity is multiplied by Gamma-distributed noise with mean 1 (math.md §3). With L = 4 "looks" its spread is
+1/√4 = 50%. In dB, multiplying becomes adding `10·log10(noise)`. `clamp_min` avoids log(0).
+
+```python
+class SimCLR(nn.Module):
+    def __init__(self, backbone, prepare, dim=128):
+        self.head = nn.Sequential(nn.Linear(512, 512), nn.ReLU(), nn.Linear(512, dim))
+    def forward(self, x):
+        return F.normalize(self.head(self.backbone(self.prepare(x))), dim=1)
+```
+The ResNet backbone (512 numbers per chip) plus a small **projection head** to 128 numbers. `F.normalize` makes each vector length 1,
+so a dot product between two of them is their cosine similarity. After pretraining only the backbone is kept: the head absorbs the
+details specific to the matching game (math.md §33).
+
+```python
+def nt_xent(z1, z2, temperature=0.2):
+    z = torch.cat([z1, z2])
+    sim = z @ z.T / temperature
+    sim.fill_diagonal_(float("-inf"))
+    target = torch.cat([torch.arange(n, 2 * n), torch.arange(0, n)])
+    return F.cross_entropy(sim, target)
+```
+- `z @ z.T` is the 2N × 2N table of similarities between every pair of views.
+- The diagonal (a view with itself) is set to −∞ so it can never be chosen.
+- Row i (view 1 of chip i) must pick column N + i (view 2 of the same chip), and vice versa: `target` lists those columns.
+- `cross_entropy` then treats each row as a 2N−1-way classification (math.md §17, §33).
+
+## 42. `scripts/pretrain_ssl.py`: the pretraining loop
+
+```python
+net = ResNetShip(pretrained=False)
+model = SimCLR(net.backbone, net.prepare).to(device)
+...
+with torch.autocast("cuda", dtype=torch.float16):
+    loss = nt_xent(model(sar_views(xb)), model(sar_views(xb)), args.temperature)
+scaler.scale(loss).backward()
+scaler.step(opt)
+scaler.update()
+```
+- Starts from random weights (no ImageNet, no labels) and uses `ResNetShip.prepare` (VV, VH, VH − VV, enlarged to 128 px),
+  so the backbone later drops straight into the classifier.
+- Each batch: two independent views of the same 256 chips, the loss, one optimiser step.
+- **Mixed precision**: `autocast` runs most layers in 16-bit floats, halving GPU memory; `GradScaler` multiplies the loss
+  before `backward` so tiny gradients don't round to zero in 16 bits, then divides them back before the step.
+  GPU peak: 2.3 GB of the 6 GB.
+- `AdamW` is Adam with weight decay applied directly to the weights (the usual choice for pretraining).
+- Only full batches are used (the loss needs many "wrong" partners per view).
+
+At the end `model.backbone.state_dict()` (the backbone's weights only) is saved to `models/ssl_resnet18_backbone.pt`, and
+`train.py --arch resnet18_ssl` loads it with `model.backbone.load_state_dict(...)` before fine-tuning exactly like the ImageNet run.

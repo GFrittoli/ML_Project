@@ -96,11 +96,14 @@ class ResNetShip(nn.Module):
         self.length_head = nn.Linear(512, 1)
         self.n_scalars = 0
 
-    def forward(self, x: torch.Tensor, s: torch.Tensor | None = None):
+    def prepare(self, x: torch.Tensor) -> torch.Tensor:
+        """Chip (N, 1 or 2, 64, 64) -> ResNet input (N, 3, size, size)."""
         if x.shape[1] == 2:
             x = torch.cat([x, x[:, 1:2] - x[:, 0:1]], dim=1)   # VV, VH, VH - VV
         elif x.shape[1] == 1:
             x = x.repeat(1, 3, 1, 1)
-        x = nn.functional.interpolate(x, size=self.size, mode="bilinear", align_corners=False)
-        z = self.dropout(self.backbone(x))
+        return nn.functional.interpolate(x, size=self.size, mode="bilinear", align_corners=False)
+
+    def forward(self, x: torch.Tensor, s: torch.Tensor | None = None):
+        z = self.dropout(self.backbone(self.prepare(x)))
         return self.class_head(z), self.length_head(z).squeeze(1)

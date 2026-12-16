@@ -57,3 +57,8 @@
 - Dark vessels: most unpaired detections have ordinary explanations. Radar ghosts appeared exactly where the physics
   predicts (±4.75 km along track). An injection test (pretend real ships lost their AIS) measures how many real dark ships
   the filters keep: 82%. Precision can't be measured without ground truth.
+
+### Self-supervised pretraining (2026-12-16)
+
+- Pretraining on 3180 *unlabelled* radar chips (SimCLR) beat both random weights and ImageNet: 55% balanced accuracy, 9.7 m length.
+  The pretraining data must look like the target data, and it must come from training dates only.

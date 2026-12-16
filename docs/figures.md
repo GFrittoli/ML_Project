@@ -373,3 +373,17 @@ Copy: [`figures/dark_sizes_types.png`](figures/dark_sizes_types.png).
 **Caption.** Left: histogram of length measured on the image (m, log scale), AIS-paired ships (blue) vs dark candidates
 (orange), each normalised to area 1 (y = density). Right: share of ships per type; blue = AIS ships' true type, orange = the random
 forest's top guess for dark candidates. Dark candidates are smaller and mostly "Other" (small craft).
+
+## `outputs/runs/ssl_pretrain/loss.png` (`scripts/pretrain_ssl.py`)
+
+Copy: [`figures/ssl_loss.png`](figures/ssl_loss.png).
+**Caption.** Self-supervised pretraining on 3180 unlabelled chips. x = epoch (one pass over the chips, 300 in total); y = NT-Xent
+contrastive loss (no unit; lower = the network matches the two views of each chip better). Blue = the loss averaged over each
+epoch; dashed grey = the value for random guessing, ln(2·256 − 1) = 6.24 with 256 chips per batch. How to read it: a fast drop then a
+slow flattening (5.5 → 2.5) means the network learnt features that survive the random alterations; it stays far below the chance line.
+
+## `outputs/runs/comparison_ssl.png`
+
+Copy: [`figures/ssl_comparison.png`](figures/ssl_comparison.png). Same layout as the other comparison figures (bars = 5-seed mean,
+red dots = seeds, black = 95% bootstrap interval, dashed = no-learning rule). Runs: best small CNN, ResNet-18 from scratch, from
+ImageNet, self-supervised on our chips (`resnet18_ssl`), random forest.
