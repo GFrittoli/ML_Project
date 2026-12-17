@@ -3,9 +3,9 @@
 # Rules are written here BEFORE any score is computed on the new images; the git tag
 # protocol-v1 on the commit that adds this file is the pre-registration timestamp.
 #
-# Status: DRAFT until Gullo approves; then status = "frozen" and the commit is tagged.
+# Status: FROZEN (approved by Gullo 2026-12-17), tagged protocol-v1.
 
-status = "draft"
+status = "frozen"
 version = 1
 
 [oresund]

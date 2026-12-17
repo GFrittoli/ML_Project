@@ -1,4 +1,4 @@
-# Evaluation protocol v1 (DRAFT, awaiting approval)
+# Evaluation protocol v1 (FROZEN: approved 2026-12-17, git tag protocol-v1)
 
 This is the pre-registration for straitwatch's next results. It follows the research-practice audit
 (docs/research-practice-audit.md §2–§4, §9). The split definitions are in `configs/splits.toml`. Once approved, the commit
