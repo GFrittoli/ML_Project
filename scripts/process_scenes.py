@@ -21,6 +21,8 @@ from pathlib import Path
 import pandas as pd
 
 from straitwatch.areas import get_area
+from straitwatch.chips import scene_date
+from straitwatch.splits import is_sealed
 from straitwatch.static_clutter import flag_static
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -77,7 +79,10 @@ def main() -> int:
         print("No scenes ready.")
         return 1
     dets = pd.concat(frames, ignore_index=True)
-    dets["static"] = flag_static(dets, radius=args.radius, min_scenes=args.min_scenes)
+    # Sealed test images (configs/splits.toml) may not vote on which spots are fixed.
+    voters = ~is_sealed(dets["scene"].map(scene_date))
+    dets["static"] = flag_static(dets, radius=args.radius, min_scenes=args.min_scenes,
+                                 reference=voters)
     out = area.detections_all
     dets.to_csv(out, index=False)
 

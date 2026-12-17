@@ -2681,3 +2681,20 @@ Where it acts:
 `split_report.py` counts chips, dates and distinct vessels (`len(set(mmsi))`) per split; `np.isin(mmsi[val], mmsi[train])` marks
 validation chips whose vessel also appears in training; `np.unique(..., return_counts=True)` twice gives "how many vessels have
 1, 2, 3… validation chips".
+
+## 46. Sealed images can't vote: `flag_static(reference=...)` and the sea mask
+
+```python
+tree = cKDTree(xy[ref])
+neighbours = tree.query_ball_point(xy, r=radius)
+n_scenes = np.array([len(set(ref_scenes[idx]) | {own}) for idx, own in zip(neighbours, scenes)])
+```
+The fixed-object filter counts in how many images a spot shows up. Now only the `reference` detections (not from sealed test
+images) are put in the KD-tree, so they are the only "voters"; each detection counts the voter images near it plus its own image
+(`| {own}`). A sealed image is judged against training and validation images only, and never changes their flags. Without
+`reference` the result is identical to before (checked on all 2 349 old detections). `process_scenes.py` passes
+`reference = not sealed`, and `build_sea_mask.py` leaves sealed images out of the median composite (audit §3: no transductive use
+of test images).
+
+`download_batch.sh` takes a 4th argument, the output folder (`data/raw/s1_slc` for the SLC pilot), so SLC products never land
+among the GRD images that `process_scenes.py` reads.

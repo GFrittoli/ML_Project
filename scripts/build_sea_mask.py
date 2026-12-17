@@ -18,6 +18,8 @@ import numpy as np
 import rasterio
 
 from straitwatch.areas import get_area
+from straitwatch.chips import scene_date
+from straitwatch.splits import is_sealed
 from straitwatch.detect import median_composite, sea_mask
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +30,9 @@ def main() -> int:
     parser.add_argument("--area", default="oresund",
                         help="strait: oresund (training) or a hold-out area from configs/dma_ais.toml")
     s1_dir = get_area(parser.parse_args().area).s1
-    paths = sorted(s1_dir.glob("*_vv_db.tif"))
+    # Sealed test images (configs/splits.toml) are left out of the composite.
+    paths = sorted(p for p in s1_dir.glob("*_vv_db.tif")
+                   if not is_sealed([scene_date(p.name.removesuffix("_vv_db.tif"))])[0])
     print(f"Median of {len(paths)} scenes...")
     comp = median_composite(paths)
     sea = sea_mask(comp)
